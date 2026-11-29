@@ -12,6 +12,9 @@ describe('configuration production secrets', () => {
     'WEBAUTHN_RP_ID',
     'WEBAUTHN_ORIGIN',
     'STORAGE_DRIVER',
+    'CLOUDINARY_CLOUD_NAME',
+    'CLOUDINARY_API_KEY',
+    'CLOUDINARY_API_SECRET',
     'S3_BUCKET',
     'S3_ENDPOINT',
     'S3_ACCESS_KEY_ID',
@@ -89,13 +92,43 @@ describe('configuration production secrets', () => {
     );
   });
 
-  it('refuses non-development environments when STORAGE_DRIVER is not s3', () => {
+  it('boots production when STORAGE_DRIVER=cloudinary and Cloudinary credentials are provided without S3 keys', () => {
+    setEnvironment({
+      ...validProdEnv,
+      STORAGE_DRIVER: 'cloudinary',
+      CLOUDINARY_CLOUD_NAME: 'tapfundi',
+      CLOUDINARY_API_KEY: 'cloud-key',
+      CLOUDINARY_API_SECRET: 'cloud-secret',
+      S3_BUCKET: undefined,
+      S3_ENDPOINT: undefined,
+      S3_ACCESS_KEY_ID: undefined,
+      S3_SECRET_ACCESS_KEY: undefined,
+    });
+    expect(() => load()()).not.toThrow();
+  });
+
+  it('refuses production when STORAGE_DRIVER=cloudinary and Cloudinary credentials are missing', () => {
+    setEnvironment({
+      ...validProdEnv,
+      STORAGE_DRIVER: 'cloudinary',
+      CLOUDINARY_CLOUD_NAME: undefined,
+      CLOUDINARY_API_KEY: undefined,
+      CLOUDINARY_API_SECRET: undefined,
+    });
+    expect(() => load()()).toThrow(
+      'Missing required production secrets: CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET',
+    );
+  });
+
+  it('refuses non-development environments when STORAGE_DRIVER is local', () => {
     setEnvironment({
       ...validProdEnv,
       NODE_ENV: 'staging',
       STORAGE_DRIVER: 'local',
     });
-    expect(() => load()()).toThrow('STORAGE_DRIVER must be "s3"');
+    expect(() => load()()).toThrow(
+      'STORAGE_DRIVER must be "cloudinary" or "s3"',
+    );
   });
 
   it('refuses known development fallback secrets whenever NODE_ENV !== development', () => {

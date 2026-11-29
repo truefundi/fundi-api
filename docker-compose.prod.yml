@@ -114,6 +114,9 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    # Bound strictly to loopback (127.0.0.1) so local health checks work without exposing :3000 publicly.
+    ports:
+      - "127.0.0.1:${API_LOCAL_PORT:-3000}:3000"
     environment:
       NODE_ENV: production
       PORT: "3000"
@@ -129,20 +132,23 @@ services:
       JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-7d}
       ADMIN_TOTP_ENCRYPTION_KEY: ${ADMIN_TOTP_ENCRYPTION_KEY:?ADMIN_TOTP_ENCRYPTION_KEY is required}
       NATIONAL_ID_ENCRYPTION_KEY: ${NATIONAL_ID_ENCRYPTION_KEY:?NATIONAL_ID_ENCRYPTION_KEY is required}
-      WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:?WEBAUTHN_RP_ID is required}
-      WEBAUTHN_RP_NAME: ${WEBAUTHN_RP_NAME:-Fundi}
-      WEBAUTHN_ORIGIN: ${WEBAUTHN_ORIGIN:?WEBAUTHN_ORIGIN is required}
+      WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-tapfundi.com}
+      WEBAUTHN_RP_NAME: ${WEBAUTHN_RP_NAME:-TapFundi}
+      WEBAUTHN_ORIGIN: ${WEBAUTHN_ORIGIN:-https://tapfundi.com,https://www.tapfundi.com,https://fundi-web-five.vercel.app}
       CORS_ORIGINS: ${CORS_ORIGINS:?CORS_ORIGINS is required}
-      ADMIN_COOKIE_SAME_SITE: ${ADMIN_COOKIE_SAME_SITE:-lax}
+      ADMIN_COOKIE_SAME_SITE: ${ADMIN_COOKIE_SAME_SITE:-none}
       ADMIN_COOKIE_SECURE: "true"
       ADMIN_COOKIE_DOMAIN: ${ADMIN_COOKIE_DOMAIN:-}
-      STORAGE_DRIVER: s3
-      S3_BUCKET: ${S3_BUCKET:?S3_BUCKET is required}
-      S3_ENDPOINT: ${S3_ENDPOINT:?S3_ENDPOINT is required}
+      STORAGE_DRIVER: ${STORAGE_DRIVER:-cloudinary}
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-}
       S3_REGION: ${S3_REGION:-us-east-1}
-      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?S3_ACCESS_KEY_ID is required}
-      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?S3_SECRET_ACCESS_KEY is required}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
       MOCK_PAYMENT_KEY: ${MOCK_PAYMENT_KEY:-}
       MOCK_PAYMENT_SECRET: ${MOCK_PAYMENT_SECRET:-}
       SMS_MODE: ${SMS_MODE:-provider}

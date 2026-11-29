@@ -14,6 +14,23 @@ export default () => {
   // Anything outside local development ('production', 'staging', etc.) must never
   // boot with missing secrets, local disk storage, or published fallback keys.
   if (environment !== 'development') {
+    const driver = process.env.STORAGE_DRIVER?.trim();
+    const storageRequired =
+      driver === 'cloudinary'
+        ? [
+            'CLOUDINARY_CLOUD_NAME',
+            'CLOUDINARY_API_KEY',
+            'CLOUDINARY_API_SECRET',
+          ]
+        : driver === 's3'
+          ? [
+              'S3_BUCKET',
+              'S3_ENDPOINT',
+              'S3_ACCESS_KEY_ID',
+              'S3_SECRET_ACCESS_KEY',
+            ]
+          : [];
+
     const required = [
       'DATABASE_URL',
       'JWT_ACCESS_SECRET',
@@ -24,10 +41,7 @@ export default () => {
       'WEBAUTHN_RP_ID',
       'WEBAUTHN_ORIGIN',
       'STORAGE_DRIVER',
-      'S3_BUCKET',
-      'S3_ENDPOINT',
-      'S3_ACCESS_KEY_ID',
-      'S3_SECRET_ACCESS_KEY',
+      ...storageRequired,
     ].filter((key) => !process.env[key]?.trim());
 
     if (required.length > 0) {
@@ -36,9 +50,9 @@ export default () => {
       );
     }
 
-    if (process.env.STORAGE_DRIVER !== 's3') {
+    if (driver !== 's3' && driver !== 'cloudinary') {
       throw new Error(
-        `STORAGE_DRIVER must be "s3" when NODE_ENV is "${environment}".`,
+        `STORAGE_DRIVER must be "cloudinary" or "s3" when NODE_ENV is "${environment}".`,
       );
     }
 
@@ -170,6 +184,14 @@ export default () => {
     mockPayment: {
       key: process.env.MOCK_PAYMENT_KEY,
       secret: process.env.MOCK_PAYMENT_SECRET,
+    },
+    storage: {
+      driver: process.env.STORAGE_DRIVER || 'local',
+      cloudinary: {
+        cloudName: process.env.CLOUDINARY_CLOUD_NAME,
+        apiKey: process.env.CLOUDINARY_API_KEY,
+        apiSecret: process.env.CLOUDINARY_API_SECRET,
+      },
     },
     geocoding: {
       endpoint:

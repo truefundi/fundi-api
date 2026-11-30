@@ -55,7 +55,9 @@ const permissions = new PermissionsService(db);
 const policy = new StaffAccountPolicyService(permissions);
 const audit = new AuditService(db);
 const staff = new StaffService(db, permissions, policy, audit, events);
-const users = new UsersService(db, policy, permissions, audit, events);
+const users = new UsersService(db, policy, permissions, audit, events, {
+  processUid: async () => true,
+} as never);
 
 function sql(text: string) {
   const connection = new URL(url);
@@ -86,6 +88,7 @@ async function main() {
     CREATE TYPE "UserRole" AS ENUM ('CUSTOMER','TECHNICIAN','ADMIN');
     CREATE TYPE "UserStatus" AS ENUM ('ACTIVE','INACTIVE','SUSPENDED');
     CREATE TABLE users (id text PRIMARY KEY, email text UNIQUE, "phoneNumber" text UNIQUE NOT NULL,
+      "firebaseUid" text UNIQUE,
       "fullName" text NOT NULL, role "UserRole" NOT NULL, status "UserStatus" NOT NULL DEFAULT 'ACTIVE',
       "passwordHash" text, "createdAt" timestamp NOT NULL DEFAULT now(), "updatedAt" timestamp NOT NULL DEFAULT now());
     CREATE TABLE audit_logs (id text PRIMARY KEY, "entityType" text NOT NULL, "entityId" text NOT NULL,

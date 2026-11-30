@@ -95,6 +95,26 @@ Request:
 
 Success response (`200`): the same customer registration response as `/register`. A duplicate phone number returns `409`.
 
+## Google sign-in using Firebase Authentication
+
+The mobile app signs in with Google through Firebase Authentication and sends the resulting Firebase ID token to the API. The API verifies that token with Firebase Admin and stores the Firebase UID on the Fundi user, so future Google sign-ins resolve to that same database account. Google registration creates a customer account and requires a full name and Rwandan phone number; the Google email is saved when Firebase marks it verified.
+
+`POST /api/v1/auth/google/register` accepts:
+
+```json
+{
+  "idToken": "firebase-id-token",
+  "fullName": "Prince Example",
+  "phoneNumber": "+250788123456"
+}
+```
+
+`POST /api/v1/auth/google/login` accepts `{"idToken":"firebase-id-token"}` and only signs in an identity already linked to a Fundi account. Both endpoints return the standard user, access-token, and refresh-token response.
+
+Set `FIREBASE_SERVICE_ACCOUNT_BASE64` on the API to the base64-encoded JSON service-account key for the same Firebase project used by the app. Do not commit the service-account key or place it in the mobile application. If a Google registration transaction fails, the API attempts to delete the Firebase identity; if that cleanup is temporarily unavailable, it stores a retry entry. Deleting a linked Fundi account transactionally queues Firebase deletion and retries failures, so a temporary cross-service mismatch can occur while Firebase is unavailable.
+
+Firebase and PostgreSQL do not share an atomic transaction coordinator. Registration compensation and the persistent deletion retry queue provide recovery, but cannot guarantee simultaneous commits while either service is unreachable.
+
 ## `POST /api/v1/auth/login/password`
 
 Signs in a customer or verified technician who has configured an account password. OTP sign-in remains available as a fallback.

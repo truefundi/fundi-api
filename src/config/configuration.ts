@@ -126,6 +126,9 @@ export default () => {
       passkeyChallengeTtlSeconds:
         Number(process.env.PASSKEY_CHALLENGE_TTL_SECONDS) || 300,
     },
+    firebase: {
+      serviceAccountBase64: process.env.FIREBASE_SERVICE_ACCOUNT_BASE64,
+    },
     webauthn: {
       rpId: process.env.WEBAUTHN_RP_ID || undefined,
       rpName: process.env.WEBAUTHN_RP_NAME || 'Fundi',

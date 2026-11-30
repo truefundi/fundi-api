@@ -11,6 +11,7 @@ import { StaffAccessEventsService } from '../staff/staff-access-events.service';
 import { PermissionsService } from '../staff/permissions.service';
 import { isStaffRole, STAFF_ROLES } from '../staff/staff-roles';
 import { PrismaService } from '../database/prisma.service';
+import { FirebaseAccountDeletionService } from './firebase-account-deletion.service';
 import {
   JobStatus,
   Prisma,
@@ -51,6 +52,7 @@ export class UsersService {
     private readonly permissions: PermissionsService,
     private readonly audit: AuditService,
     private readonly events: StaffAccessEventsService,
+    private readonly firebaseAccountDeletion: FirebaseAccountDeletionService,
   ) {}
 
   // Creates an account using admin-supplied role and status values.
@@ -360,8 +362,23 @@ export class UsersService {
 
   // Deletes a user's account and cascades associated OTP and refresh records.
   async delete(id: string, actorId?: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { id },
+      select: { id: true, firebaseUid: true },
+    });
+    if (!user) throw new NotFoundException(`User with ID ${id} was not found.`);
+
     await this.prisma.$transaction(async (tx) => {
       await this.policy.authorize(tx, actorId, id, { delete: true });
+      if (user.firebaseUid) {
+        await tx.$executeRaw`
+          SELECT pg_advisory_xact_lock(hashtext(${user.firebaseUid}))`;
+        await tx.firebaseAccountDeletion.upsert({
+          where: { firebaseUid: user.firebaseUid },
+          create: { firebaseUid: user.firebaseUid },
+          update: { nextAttemptAt: new Date(), lastError: null },
+        });
+      }
       await tx.user.delete({ where: { id } });
       await this.audit.log(
         { entityType: 'User', entityId: id, actorId, action: 'USER_DELETED' },
@@ -369,7 +386,13 @@ export class UsersService {
       );
     });
     this.events.invalidate(id);
-    return { message: 'User deleted successfully.' };
+    const firebaseDeleted = user.firebaseUid
+      ? await this.firebaseAccountDeletion.processUid(user.firebaseUid)
+      : true;
+    return {
+      message: 'User deleted successfully.',
+      firebaseDeletion: firebaseDeleted === false ? 'pending' : 'complete',
+    };
   }
 
   // Deletes the currently authenticated user's own account.

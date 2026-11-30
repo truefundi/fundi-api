@@ -52,6 +52,10 @@ describe('AuthService phone OTP flow', () => {
     };
     const transaction = {
       $queryRaw: jest.fn().mockResolvedValue([]),
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      firebaseAccountDeletion: {
+        findUnique: jest.fn().mockResolvedValue(null),
+      },
       user,
       customerPhoneVerification,
       refreshToken,
@@ -95,8 +99,24 @@ describe('AuthService phone OTP flow', () => {
       prisma,
       sms,
       redisClient,
+      transaction,
     };
   };
+
+  it('uses a non-returning raw execution for the Firebase registration lock', async () => {
+    const { service, transaction } = createService();
+    const firebaseUid = 'firebase-user-1';
+
+    await service.registerGoogleUser({
+      firebaseUid,
+      email: 'google@example.com',
+      fullName: 'Google User',
+      phoneNumber: '+250788123456',
+    });
+
+    expect(transaction.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(transaction.$queryRaw).not.toHaveBeenCalled();
+  });
 
   // Defaults new self-registered accounts to the customer role.
   it('registers customers without sending a registration OTP', async () => {
@@ -105,6 +125,7 @@ describe('AuthService phone OTP flow', () => {
       fullName: activeUser.fullName,
       phoneNumber: activeUser.phoneNumber,
     });
+
     expect(prisma.user.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ role: 'CUSTOMER' }),

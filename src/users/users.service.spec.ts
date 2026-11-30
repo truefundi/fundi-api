@@ -42,7 +42,6 @@ describe('UsersService', () => {
     const transaction = {
       user: {
         create: jest.fn(),
-        delete: jest.fn(),
         findUnique: jest.fn().mockResolvedValue({
           id: technician.id,
           role: UserRole.CUSTOMER,
@@ -50,6 +49,10 @@ describe('UsersService', () => {
         update: jest.fn(({ data }: { data: { role: UserRole } }) =>
           Promise.resolve({ role: data.role }),
         ),
+        delete: jest.fn().mockResolvedValue({}),
+      },
+      firebaseAccountDeletion: {
+        upsert: jest.fn().mockResolvedValue({}),
       },
       technicianProfile: {
         findUnique: jest.fn().mockResolvedValue(null),
@@ -58,6 +61,7 @@ describe('UsersService', () => {
         count: jest.fn().mockResolvedValue(0),
       },
       $queryRaw: jest.fn().mockResolvedValue([]),
+      $executeRaw: jest.fn().mockResolvedValue(1),
     };
     const prisma = {
       user: {
@@ -93,18 +97,25 @@ describe('UsersService', () => {
         return user;
       }),
     };
+    const permissions = {
+      require: jest.fn(),
+      requireSuperAdmin: jest.fn(),
+      access: jest.fn().mockResolvedValue({ permissions: [] }),
+    };
+    const audit = { log: jest.fn() };
+    const events = { invalidate: jest.fn() };
+    const firebaseAccountDeletion = {
+      processUid: jest.fn().mockResolvedValue(true),
+    };
     const service = new UsersService(
       prisma as unknown as PrismaService,
       policy as never,
-      {
-        require: jest.fn(),
-        requireSuperAdmin: jest.fn(),
-        access: jest.fn().mockResolvedValue({ permissions: [] }),
-      } as never,
-      { log: jest.fn() } as never,
-      { invalidate: jest.fn() } as never,
+      permissions as never,
+      audit as never,
+      events as never,
+      firebaseAccountDeletion as unknown as import('./firebase-account-deletion.service').FirebaseAccountDeletionService,
     );
-    return { service, prisma, transaction };
+    return { service, prisma, transaction, firebaseAccountDeletion };
   };
 
   // Mirrors of the fields UserResponseDto documents. The service must select
@@ -278,6 +289,34 @@ describe('UsersService', () => {
     });
   });
 
+  describe('account deletion', () => {
+    it('transactionally queues Firebase deletion before deleting the linked account', async () => {
+      const { prisma, transaction, firebaseAccountDeletion, service } =
+        createService();
+      firebaseAccountDeletion.processUid.mockResolvedValue(false);
+      const uid = 'firebase-user-1';
+      prisma.user.findUnique.mockResolvedValue({
+        id: technician.id,
+        firebaseUid: uid,
+      });
+
+      await expect(service.delete(technician.id)).resolves.toEqual({
+        message: 'User deleted successfully.',
+        firebaseDeletion: 'pending',
+      });
+      expect(transaction.firebaseAccountDeletion.upsert).toHaveBeenCalledWith({
+        where: { firebaseUid: uid },
+        create: { firebaseUid: uid },
+        update: { nextAttemptAt: expect.any(Date), lastError: null },
+      });
+      expect(transaction.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(transaction.user.delete).toHaveBeenCalledWith({
+        where: { id: technician.id },
+      });
+      expect(firebaseAccountDeletion.processUid).toHaveBeenCalledWith(uid);
+    });
+  });
+
   describe('findAll filters', () => {
     // Role filtering happens inside the shared where clause.
     it('filters by role', async () => {
@@ -423,6 +462,7 @@ describe('UsersService', () => {
         where: { id: adminId },
         select: safeSelect,
       });
+
       expect(result).toEqual(admin);
     });
 

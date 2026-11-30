@@ -94,7 +94,8 @@ export class UsersController {
   @ApiBearerAuth('accessToken')
   @ApiOperation({
     summary: 'Delete the current account',
-    description: 'Permanent. Cascades to the account refresh-token rows.',
+    description:
+      'Permanent. Deletes the Fundi account and transactionally queues removal of its linked Firebase identity; Firebase deletion is retried if temporarily unavailable.',
   })
   @ApiResponse({ status: 200, description: 'The account was deleted' })
   @ApiTokenRequired()

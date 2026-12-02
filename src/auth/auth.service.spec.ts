@@ -52,6 +52,10 @@ describe('AuthService phone OTP flow', () => {
     };
     const transaction = {
       $queryRaw: jest.fn().mockResolvedValue([]),
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      firebaseAccountDeletion: {
+        findUnique: jest.fn().mockResolvedValue(null),
+      },
       user,
       customerPhoneVerification,
       refreshToken,
@@ -95,8 +99,24 @@ describe('AuthService phone OTP flow', () => {
       prisma,
       sms,
       redisClient,
+      transaction,
     };
   };
+
+  it('uses a non-returning raw execution for the Firebase registration lock', async () => {
+    const { service, transaction } = createService();
+    const firebaseUid = 'firebase-user-1';
+
+    await service.registerGoogleUser({
+      firebaseUid,
+      email: 'google@example.com',
+      fullName: 'Google User',
+      phoneNumber: '+250788123456',
+    });
+
+    expect(transaction.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(transaction.$queryRaw).not.toHaveBeenCalled();
+  });
 
   // Defaults new self-registered accounts to the customer role.
   it('registers customers without sending a registration OTP', async () => {
@@ -105,6 +125,7 @@ describe('AuthService phone OTP flow', () => {
       fullName: activeUser.fullName,
       phoneNumber: activeUser.phoneNumber,
     });
+
     expect(prisma.user.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ role: 'CUSTOMER' }),
@@ -359,14 +380,17 @@ describe('AuthService phone OTP flow', () => {
 
   // Administrators sign in with a password and an authenticator, never a texted
   // code, so the phone flow must not even start for their number.
-  it('rejects OTP requests for administrator accounts', async () => {
-    const { service, prisma, sms } = createService();
-    prisma.user.findUnique.mockResolvedValue({ ...activeUser, role: 'ADMIN' });
-    await expect(
-      service.requestLoginOtp(activeUser.phoneNumber),
-    ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(sms.sendOtp).not.toHaveBeenCalled();
-  });
+  it.each(['SUPER_ADMIN', 'ADMIN', 'ACCOUNTANT', 'SUPPORT'])(
+    'rejects OTP requests for %s accounts',
+    async (role) => {
+      const { service, prisma, sms } = createService();
+      prisma.user.findUnique.mockResolvedValue({ ...activeUser, role });
+      await expect(
+        service.requestLoginOtp(activeUser.phoneNumber),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(sms.sendOtp).not.toHaveBeenCalled();
+    },
+  );
 
   it('rejects OTP resends for administrator accounts', async () => {
     const { service, prisma, sms } = createService();
@@ -379,16 +403,19 @@ describe('AuthService phone OTP flow', () => {
 
   // Even a code already in flight must not be exchangeable for a bearer token that
   // admin routes would accept.
-  it('rejects OTP verification for administrator accounts', async () => {
-    const { service, prisma, redisClient } = createService();
-    prisma.user.findUnique.mockResolvedValue({ ...activeUser, role: 'ADMIN' });
-    redisClient.eval.mockResolvedValue(1);
-    await expect(
-      service.verifyOtp(activeUser.phoneNumber, '123456'),
-    ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(prisma.refreshToken.create).not.toHaveBeenCalled();
-    expect(redisClient.eval).not.toHaveBeenCalled();
-  });
+  it.each(['SUPER_ADMIN', 'ADMIN', 'ACCOUNTANT', 'SUPPORT'])(
+    'rejects OTP verification for %s accounts',
+    async (role) => {
+      const { service, prisma, redisClient } = createService();
+      prisma.user.findUnique.mockResolvedValue({ ...activeUser, role });
+      redisClient.eval.mockResolvedValue(1);
+      await expect(
+        service.verifyOtp(activeUser.phoneNumber, '123456'),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+      expect(redisClient.eval).not.toHaveBeenCalled();
+    },
+  );
 
   // Enforces no more than three resend operations for a pending OTP.
   it('rejects a fourth OTP resend', async () => {

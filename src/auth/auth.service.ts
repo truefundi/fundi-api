@@ -35,6 +35,7 @@ import { RedisService } from '../redis/redis.service';
 import { RegisterDto } from './dto/register.dto';
 import { PinRegisterDto } from './dto/pin-register.dto';
 import { Prisma, UserRole, type User } from '@prisma/client';
+import { isStaffRole } from '../staff/staff-roles';
 import {
   normalizeRwandaPhoneNumber,
   RWANDA_PHONE_NUMBER_PATTERN,
@@ -709,6 +710,77 @@ export class AuthService {
     return { message: 'Logged out successfully.' };
   }
 
+  async issueUserSession(userId: string, deviceId?: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) {
+      throw new NotFoundException('No account was found for this identity.');
+    }
+    this.rejectAdminPhoneLogin(user.role);
+    this.ensureActive(user.status);
+    this.ensureTechnicianPhoneVerified(user);
+    return this.createUserSession(user, deviceId);
+  }
+
+  async registerGoogleUser(
+    input: {
+      firebaseUid: string;
+      email: string | null;
+      fullName: string;
+      phoneNumber: string;
+    },
+    deviceId?: string,
+  ) {
+    const userId = randomUUID();
+    const normalizedDeviceId = this.normalizeDeviceId(deviceId);
+    const { sessionId, ...tokens } = await this.generateTokens(
+      userId,
+      input.phoneNumber,
+      UserRole.CUSTOMER,
+    );
+
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`
+        SELECT pg_advisory_xact_lock(hashtext(${input.firebaseUid}))`;
+      const pendingDeletion =
+        await tx.firebaseAccountDeletion.findUnique({
+          where: { firebaseUid: input.firebaseUid },
+          select: { id: true },
+        });
+      if (pendingDeletion) {
+        throw new ConflictException(
+          'Firebase account deletion is still being finalized. Try registering again shortly.',
+        );
+      }
+
+      const user = await tx.user.create({
+        data: {
+          id: userId,
+          firebaseUid: input.firebaseUid,
+          email: input.email,
+          fullName: input.fullName,
+          phoneNumber: input.phoneNumber,
+          role: UserRole.CUSTOMER,
+        },
+        select: {
+          id: true,
+          fullName: true,
+          phoneNumber: true,
+          role: true,
+        },
+      });
+      await tx.refreshToken.create({
+        data: {
+          token: this.hash(tokens.refreshToken),
+          sessionId,
+          userId,
+          deviceId: normalizedDeviceId,
+          expiresAt: this.refreshTokenExpiresAt(),
+        },
+      });
+      return { user, ...tokens };
+    });
+  }
+
   // Exchanges a valid refresh token for a fresh pair and rotates the stored session.
   async refreshTokens(refreshToken: string) {
     const currentHash = this.hash(refreshToken);
@@ -901,7 +973,7 @@ export class AuthService {
         status: true,
       },
     });
-    if (!user || user.role === UserRole.ADMIN) {
+    if (!user || isStaffRole(user.role)) {
       throw new NotFoundException('Account not found.');
     }
     this.ensureActive(user.status);
@@ -1350,7 +1422,7 @@ export class AuthService {
   // account through the phone-OTP flow would mint a token that admin routes accept,
   // turning a texted code into full dashboard access.
   private rejectAdminPhoneLogin(role: string) {
-    if (role === UserRole.ADMIN) {
+    if (isStaffRole(role)) {
       throw new ForbiddenException(
         'Administrators must sign in through the admin portal.',
       );

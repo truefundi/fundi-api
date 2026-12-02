@@ -10,6 +10,8 @@ import { DevOnlyGuard } from './dev-only.guard';
 import { JwtStrategy } from './jwt.strategy';
 import { SmsModule } from '../sms/sms.module';
 import { UsersModule } from '../users/users.module';
+import { FirebaseModule } from './firebase.module';
+import { GoogleAuthService } from './google-auth.service';
 
 @Module({
   imports: [
@@ -17,9 +19,17 @@ import { UsersModule } from '../users/users.module';
     JwtModule.register({}),
     SmsModule,
     UsersModule,
+    FirebaseModule,
   ],
   controllers: [AuthController, AdminAuthController],
-  providers: [AuthService, JwtStrategy, AdminAuthService, TotpCryptoService, DevOnlyGuard],
+  providers: [
+    AuthService,
+    JwtStrategy,
+    AdminAuthService,
+    TotpCryptoService,
+    DevOnlyGuard,
+    GoogleAuthService,
+  ],
   exports: [AuthService, JwtStrategy, TotpCryptoService, PassportModule],
 })
 export class AuthModule {}

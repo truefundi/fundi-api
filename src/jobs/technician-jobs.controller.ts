@@ -21,6 +21,10 @@ import {
   RejectJobOfferDto,
 } from './dto/job-action.dto';
 import { JobsService } from './jobs.service';
+import {
+  SubmitAdditionalWorkDto,
+  SubmitRepairQuoteDto,
+} from './dto/repair-workflow.dto';
 
 @ApiTags('Technician jobs')
 @Controller('api/v1/jobs/technician')
@@ -78,6 +82,24 @@ export class TechnicianJobsController {
     @Body() dto: JobWorkStatusDto,
   ) {
     return this.jobs.updateWorkStatus(user.id, jobId, 'technician', dto);
+  }
+
+  @Post('mine/:jobId/repair-quote')
+  submitRepairQuote(
+    @CurrentUser() user: AuthUser,
+    @Param('jobId', ParseUUIDPipe) jobId: string,
+    @Body() dto: SubmitRepairQuoteDto,
+  ) {
+    return this.jobs.submitRepairQuote(user.id, jobId, dto);
+  }
+
+  @Post('mine/:jobId/additional-work')
+  submitAdditionalWork(
+    @CurrentUser() user: AuthUser,
+    @Param('jobId', ParseUUIDPipe) jobId: string,
+    @Body() dto: SubmitAdditionalWorkDto,
+  ) {
+    return this.jobs.submitAdditionalWork(user.id, jobId, dto);
   }
 
   @Post('mine/:jobId/drop')

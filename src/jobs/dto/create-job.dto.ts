@@ -7,6 +7,7 @@ import {
   IsInt,
   IsNumber,
   IsOptional,
+  IsDateString,
   IsString,
   IsUUID,
   Max,
@@ -26,6 +27,16 @@ export class CreateJobDto {
   @IsOptional()
   @IsEnum(JobRequestType)
   requestType?: JobRequestType;
+
+  @ApiProperty({
+    required: false,
+    type: 'string',
+    format: 'date',
+    description: 'Optional calendar date for a scheduled NORMAL job.',
+  })
+  @IsOptional()
+  @IsDateString({ strict: true })
+  scheduledFor?: string;
 
   @IsUUID('4')
   paymentId!: string;

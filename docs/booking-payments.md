@@ -76,6 +76,23 @@ The `value` field is the configured fixed amount in RWF or percentage rate;
 apply to `baseFee`, not to other charges. Fixed charges must be whole RWF
 amounts; percentage rates may not exceed 100%.
 
+### `GET /api/v1/payments/availability`
+
+An authenticated customer checks for an unused booking payment for a selected
+service and request type before paying. Expired unused payments in that scope
+are marked `EXPIRED`. A payment is returned only when it is `VALID` or
+`RESUMED`, its validity has not elapsed, and it has not already been attached
+to a job.
+
+```http
+GET /api/v1/payments/availability?serviceCategoryId=b1785204-f59a-4cc3-a9f9-94932e4a6d30&requestType=NORMAL
+```
+
+The response contains `validPayment` (or `null`) and the user's `latestClaim`
+(or `null`). Reuse `validPayment.id` as the job's `paymentId`. If the latest
+claim is pending, wait for admin review; after approval, check availability
+again to retrieve its newly issued booking payment.
+
 ### `POST /api/v1/payments/mock`
 
 Creates a successful development payment for an active, priced category. The

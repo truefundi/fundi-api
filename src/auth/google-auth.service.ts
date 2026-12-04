@@ -34,7 +34,11 @@ export class GoogleAuthService {
   }
 
   async register(
-    input: { idToken: string; fullName: string; phoneNumber: string },
+    input: {
+      idToken: string;
+      fullName: string;
+      phoneNumber?: string | null;
+    },
     deviceId?: string,
   ) {
     const identity = await this.firebase.verifyIdToken(input.idToken);
@@ -55,7 +59,7 @@ export class GoogleAuthService {
               ? identity.email.toLowerCase()
               : null,
           fullName: input.fullName.trim(),
-          phoneNumber: input.phoneNumber,
+          phoneNumber: input.phoneNumber ?? null,
         },
         deviceId,
       );

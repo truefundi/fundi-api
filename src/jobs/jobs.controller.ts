@@ -37,7 +37,14 @@ import {
 } from './dto/matching-technicians.dto';
 import { MatchingTechniciansByLocationDto } from './dto/matching-technicians-by-location.dto';
 import { GeocodeLocationDto } from './dto/geocode-location.dto';
+import { LocationSuggestionsDto } from './dto/location-suggestions.dto';
 import { CompanyJobRequestDto } from './dto/company-job-request.dto';
+import {
+  RecordRepairSettlementDto,
+  RespondToWorkProposalDto,
+  SubmitAdditionalWorkDto,
+  SubmitRepairQuoteDto,
+} from './dto/repair-workflow.dto';
 
 const JOB_MEDIA_INTERCEPTOR = FileFieldsInterceptor(
   [
@@ -103,6 +110,12 @@ export class JobsController {
     return this.jobs.geocodeLocation(dto.location);
   }
 
+  @Post('location-suggestions')
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  locationSuggestions(@Body() dto: LocationSuggestionsDto) {
+    return this.jobs.suggestLocations(dto);
+  }
+
   @Post('matching-technicians/geocode')
   matchingTechniciansByGeocodedLocation(
     @Body() dto: MatchingTechniciansByLocationDto,
@@ -144,6 +157,11 @@ export class JobsController {
           type: 'string',
           enum: Object.values(JobRequestType),
           default: JobRequestType.NORMAL,
+        },
+        scheduledFor: {
+          type: 'string',
+          format: 'date',
+          description: 'Optional calendar date for NORMAL jobs.',
         },
         otherServiceName: { type: 'string', maxLength: 80 },
         description: { type: 'string', minLength: 10, maxLength: 5000 },
@@ -294,6 +312,33 @@ export class JobsController {
     @Body() dto: JobWorkStatusDto,
   ) {
     return this.jobs.updateWorkStatus(user.id, jobId, 'customer', dto);
+  }
+
+  @Post('mine/:jobId/repair-quote/respond')
+  respondToRepairQuote(
+    @CurrentUser() user: AuthUser,
+    @Param('jobId', ParseUUIDPipe) jobId: string,
+    @Body() dto: RespondToWorkProposalDto,
+  ) {
+    return this.jobs.respondToRepairQuote(user.id, jobId, dto);
+  }
+
+  @Post('mine/:jobId/additional-work/respond')
+  respondToAdditionalWork(
+    @CurrentUser() user: AuthUser,
+    @Param('jobId', ParseUUIDPipe) jobId: string,
+    @Body() dto: RespondToWorkProposalDto,
+  ) {
+    return this.jobs.respondToAdditionalWork(user.id, jobId, dto);
+  }
+
+  @Post('mine/:jobId/settlement')
+  recordRepairSettlement(
+    @CurrentUser() user: AuthUser,
+    @Param('jobId', ParseUUIDPipe) jobId: string,
+    @Body() dto: RecordRepairSettlementDto,
+  ) {
+    return this.jobs.recordRepairSettlement(user.id, jobId, dto);
   }
 
   @ApiOperation({

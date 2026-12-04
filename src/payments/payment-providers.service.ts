@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   ServiceUnavailableException,
@@ -34,38 +35,58 @@ export class PaymentProvidersService {
 
   private response(
     provider: MobilePaymentProvider,
-    apiEnabled: boolean,
-    updatedAt: Date | null,
+    setting?: {
+      isEnabled: boolean;
+      apiEnabled: boolean;
+      paymentCode: string | null;
+      instructions: string | null;
+      updatedAt: Date;
+    },
   ) {
     const apiAvailable = this.simulationAvailable();
+    const apiEnabled = setting?.apiEnabled ?? false;
     return {
       provider,
+      isEnabled: setting?.isEnabled ?? false,
       apiEnabled,
       mode: apiEnabled && apiAvailable ? 'API' : 'MANUAL',
       apiAvailable,
       executionMode: apiAvailable ? 'SIMULATED' : 'UNAVAILABLE',
-      updatedAt,
+      paymentCode: setting?.paymentCode ?? null,
+      instructions: setting?.instructions ?? null,
+      updatedAt: setting?.updatedAt ?? null,
     };
   }
 
   async list() {
     const settings = await this.prisma.paymentProviderSetting.findMany();
-    return Object.values(MobilePaymentProvider).map((provider) => {
-      const setting = settings.find((row) => row.provider === provider);
-      return this.response(
+    return Object.values(MobilePaymentProvider).map((provider) =>
+      this.response(
         provider,
-        setting?.apiEnabled ?? false,
-        setting?.updatedAt ?? null,
-      );
-    });
+        settings.find((row) => row.provider === provider),
+      ),
+    );
+  }
+
+  async listEnabled() {
+    return (await this.list()).filter(
+      (provider) =>
+        provider.isEnabled &&
+        (provider.mode === 'API' || Boolean(provider.paymentCode)),
+    );
   }
 
   async update(
     provider: MobilePaymentProvider,
-    apiEnabled: boolean,
+    dto: {
+      isEnabled?: boolean;
+      apiEnabled?: boolean;
+      paymentCode?: string | null;
+      instructions?: string | null;
+    },
     actorId: string,
   ) {
-    if (apiEnabled) this.assertSimulationAvailable();
+    if (dto.apiEnabled) this.assertSimulationAvailable();
     return this.prisma.$transaction(async (tx) => {
       // Settings are seeded by the migration. Serialize toggles with payment starts.
       await tx.$queryRaw`SELECT "provider" FROM "payment_provider_settings"
@@ -73,10 +94,27 @@ export class PaymentProvidersService {
       const previous = await tx.paymentProviderSetting.findUnique({
         where: { provider },
       });
+      const next = {
+        isEnabled: dto.isEnabled ?? previous?.isEnabled ?? false,
+        apiEnabled: dto.apiEnabled ?? previous?.apiEnabled ?? false,
+        paymentCode: dto.paymentCode === undefined
+          ? previous?.paymentCode ?? null
+          : dto.paymentCode,
+        instructions: dto.instructions === undefined
+          ? previous?.instructions ?? null
+          : dto.instructions,
+      };
+      const effectiveMode =
+        next.apiEnabled && this.simulationAvailable() ? 'API' : 'MANUAL';
+      if (next.isEnabled && effectiveMode === 'MANUAL' && !next.paymentCode) {
+        throw new BadRequestException(
+          'Add the manual payment code before enabling this payment method.',
+        );
+      }
       const setting = await tx.paymentProviderSetting.upsert({
         where: { provider },
-        create: { provider, apiEnabled },
-        update: { apiEnabled },
+        create: { provider, ...next },
+        update: next,
       });
       await this.audit.log(
         {
@@ -85,12 +123,17 @@ export class PaymentProvidersService {
           action: 'PAYMENT_MODE_UPDATED',
           actorId,
           fromStatus: previous?.apiEnabled ? 'API' : 'MANUAL',
-          toStatus: apiEnabled ? 'API' : 'MANUAL',
-          metadata: { provider, apiEnabled },
+          toStatus: setting.apiEnabled ? 'API' : 'MANUAL',
+          metadata: {
+            provider,
+            isEnabled: setting.isEnabled,
+            apiEnabled: setting.apiEnabled,
+            mode: effectiveMode,
+          },
         },
         tx,
       );
-      return this.response(provider, setting.apiEnabled, setting.updatedAt);
+      return this.response(provider, setting);
     });
   }
 
@@ -104,6 +147,9 @@ export class PaymentProvidersService {
     const setting = await tx.paymentProviderSetting.findUnique({
       where: { provider },
     });
+    if (!setting?.isEnabled) {
+      throw new ConflictException('This payment method is currently unavailable.');
+    }
     const effectiveMode =
       setting?.apiEnabled && this.simulationAvailable() ? 'API' : 'MANUAL';
     if (effectiveMode !== mode) {

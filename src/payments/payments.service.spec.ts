@@ -24,6 +24,7 @@ describe('PaymentsService mock booking payments', () => {
     visitFee: number | null = 1000,
     configured = true,
     environment = 'development',
+    phoneNumber: string | null = '+250788123456',
   ) => {
     const serviceCharges: Array<{
       id: string;
@@ -74,11 +75,19 @@ describe('PaymentsService mock booking payments', () => {
     const claimFindUnique = jest.fn();
     const claimFindMany = jest.fn().mockResolvedValue([]);
     const claimDelete = jest.fn();
+    const claimFindFirst = jest.fn().mockResolvedValue(null);
+    const paymentFindFirst = jest.fn().mockResolvedValue(null);
+    const paymentExpireMany = jest.fn().mockResolvedValue({ count: 0 });
+    const bookingPayments = {
+      create: paymentCreate,
+      findFirst: paymentFindFirst,
+      updateMany: paymentExpireMany,
+    };
     const tx = {
       $queryRaw: jest.fn().mockResolvedValue([]),
-      bookingPayment: { create: paymentCreate },
+      bookingPayment: bookingPayments,
       paymentClaim: {
-        findFirst: jest.fn().mockResolvedValue(null),
+        findFirst: claimFindFirst,
         create: claimCreate,
         findMany: claimFindMany,
         findUnique: claimFindUnique,
@@ -87,13 +96,14 @@ describe('PaymentsService mock booking payments', () => {
       },
     };
     const prisma = {
+      bookingPayment: bookingPayments,
       serviceCategory: {
         findFirst: jest.fn().mockResolvedValue(category),
       },
       user: {
         findUniqueOrThrow: jest
           .fn()
-          .mockResolvedValue({ phoneNumber: '+250788123456' }),
+          .mockResolvedValue({ phoneNumber }),
       },
       paymentClaim: tx.paymentClaim,
       $transaction: jest.fn((work: (client: typeof tx) => Promise<unknown>) =>
@@ -133,10 +143,13 @@ describe('PaymentsService mock booking payments', () => {
       claimCreate,
       claimUpdate,
       claimFindUnique,
+      claimFindFirst,
       claimFindMany,
       claimDelete,
       audit,
       tx,
+      paymentFindFirst,
+      paymentExpireMany,
       providers,
       events,
     };
@@ -152,6 +165,22 @@ describe('PaymentsService mock booking payments', () => {
 
     await service.createMockPayment('customer-1', {
       serviceCategoryId: serviceId,
+    });
+
+    it('requires a phone number before creating a booking payment', async () => {
+      const { service, paymentCreate } = createService(
+        1000,
+        true,
+        'development',
+        null,
+      );
+
+      await expect(
+        service.createMockPayment('customer-1', {
+          serviceCategoryId: 'category-1',
+        }),
+      ).rejects.toThrow('Provide a phone number before creating a booking payment.');
+      expect(paymentCreate).not.toHaveBeenCalled();
     });
 
     expect(prisma.serviceCategory.findFirst).toHaveBeenCalledWith(
@@ -195,6 +224,69 @@ describe('PaymentsService mock booking payments', () => {
             { slug: 'category-1' },
             { name: { equals: 'category-1', mode: 'insensitive' } },
           ],
+        },
+      }),
+    );
+  });
+
+  it('only offers an unused, unexpired payment for the selected service and request type', async () => {
+    const {
+      service,
+      paymentFindFirst,
+      paymentExpireMany,
+      claimFindFirst,
+    } = createService();
+    const validPayment = {
+      id: 'payment-1',
+      amount: 1000,
+      paidAt: fixedNow,
+      validUntil: new Date(fixedNow.getTime() + 60_000),
+      status: 'VALID',
+    };
+    const latestClaim = {
+      id: 'claim-1',
+      status: PaymentClaimStatus.PENDING,
+      paymentMethod: PaymentClaimMethod.MTN,
+      reviewNote: null,
+      createdAt: fixedNow,
+      bookingPaymentId: null,
+    };
+    paymentFindFirst.mockResolvedValue(validPayment);
+    claimFindFirst.mockResolvedValue(latestClaim);
+
+    await expect(
+      service.paymentAvailability('customer-1', {
+        serviceCategoryId: 'category-1',
+        requestType: JobRequestType.NORMAL,
+      }),
+    ).resolves.toEqual({ validPayment, latestClaim });
+    expect(paymentExpireMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({
+        customerId: 'customer-1',
+        serviceCategoryId: 'category-1',
+        requestType: JobRequestType.NORMAL,
+        jobId: null,
+        validUntil: { lte: fixedNow },
+      }),
+      data: { status: 'EXPIRED' },
+    });
+    expect(paymentFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          customerId: 'customer-1',
+          serviceCategoryId: 'category-1',
+          requestType: JobRequestType.NORMAL,
+          jobId: null,
+          validUntil: { gt: fixedNow },
+        }),
+      }),
+    );
+    expect(claimFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          customerId: 'customer-1',
+          serviceCategoryId: 'category-1',
+          requestType: JobRequestType.NORMAL,
         },
       }),
     );

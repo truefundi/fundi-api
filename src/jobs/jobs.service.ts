@@ -20,6 +20,8 @@ import {
   JobOfferStatus,
   JobPriority,
   JobWorkStatus,
+  JobApprovalStatus,
+  JobSettlementMethod,
   JobCooperationStatus,
   JobRequestType,
   JobStatus,
@@ -84,7 +86,14 @@ import {
   ProposeTechnicianDto,
 } from './dto/matching-technicians.dto';
 import { MatchingTechniciansByLocationDto } from './dto/matching-technicians-by-location.dto';
+import { LocationSuggestionsDto } from './dto/location-suggestions.dto';
 import { CancelJobDto, ReviewCancellationDto } from './dto/cancel-job.dto';
+import {
+  RecordRepairSettlementDto,
+  RespondToWorkProposalDto,
+  SubmitAdditionalWorkDto,
+  SubmitRepairQuoteDto,
+} from './dto/repair-workflow.dto';
 import { GeocodingService } from './geocoding.service';
 import { calculateJobMatchScore } from './job-matching.util';
 import {
@@ -150,6 +159,8 @@ const JOB_INCLUDE = {
       validUntil: true,
       remainingValiditySeconds: true,
       serviceCategory: { select: { id: true, name: true, slug: true } },
+      paymentTransaction: { select: { provider: true } },
+      paymentClaim: { select: { paymentMethod: true } },
     },
   },
   dispute: {
@@ -491,6 +502,19 @@ export class JobsService {
     requestType = dto.requestType ?? JobRequestType.NORMAL,
     responseFor: 'customer' | 'admin' = 'customer',
   ) {
+    if (dto.scheduledFor && requestType === JobRequestType.SOS) {
+      throw new BadRequestException('SOS jobs cannot be scheduled.');
+    }
+    const scheduledFor = dto.scheduledFor
+      ? new Date(`${dto.scheduledFor}T00:00:00.000Z`)
+      : null;
+    const todayUtc = new Date();
+    todayUtc.setUTCHours(0, 0, 0, 0);
+    if (scheduledFor && scheduledFor < todayUtc) {
+      throw new BadRequestException(
+        'The scheduled date cannot be in the past.',
+      );
+    }
     const selection = await this.resolveServiceSelection(
       dto.serviceCategoryId,
       dto.otherServiceName,
@@ -625,6 +649,7 @@ export class JobsService {
             offeredAmount: dto.offeredAmount ?? 0,
             priority: dto.priority ?? JobPriority.NORMAL,
             requestType,
+            scheduledFor,
             dispatchStatus: JobDispatchStatus.PENDING,
             ...(media.length
               ? {
@@ -779,6 +804,7 @@ export class JobsService {
         longitude: dto.longitude,
       },
       dto.includeOffline === true,
+      true,
     );
     return this.toMatchingTechnicianResponses(candidates);
   }
@@ -790,6 +816,21 @@ export class JobsService {
       latitude: result.latitude,
       longitude: result.longitude,
     };
+  }
+
+  async suggestLocations(dto: LocationSuggestionsDto) {
+    let bias = { latitude: -1.9441, longitude: 30.0619 };
+    if (typeof dto.latitude === 'number' && typeof dto.longitude === 'number') {
+      bias = { latitude: dto.latitude, longitude: dto.longitude };
+    } else if (
+      typeof dto.latitude === 'number' ||
+      typeof dto.longitude === 'number'
+    ) {
+      throw new BadRequestException(
+        'latitude and longitude must be provided together.',
+      );
+    }
+    return this.geocoding.suggest(dto.query, bias);
   }
 
   async previewMatchingTechniciansByGeocodedLocation(
@@ -3206,6 +3247,313 @@ export class JobsService {
     return this.toResponse(updated, side);
   }
 
+  async submitRepairQuote(
+    technicianUserId: string,
+    jobId: string,
+    dto: SubmitRepairQuoteDto,
+  ) {
+    const now = new Date();
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "jobs" WHERE "id" = ${jobId} FOR UPDATE`;
+      const job = await tx.job.findFirst({
+        where: {
+          id: jobId,
+          technician: { is: { userId: technicianUserId } },
+          status: { in: [JobStatus.ASSIGNED, JobStatus.PAUSED] },
+        },
+      });
+      if (!job) throw new NotFoundException('Assigned job not found.');
+      if (job.cooperationStatus !== JobCooperationStatus.CONFIRMED) {
+        throw new ConflictException(
+          'A repair quote can only be submitted after both parties confirm cooperation.',
+        );
+      }
+      if (
+        job.workStatus !== JobWorkStatus.ARRIVED &&
+        job.workStatus !== JobWorkStatus.IN_PROGRESS
+      ) {
+        throw new ConflictException(
+          'A repair quote can only be submitted after the technician arrives.',
+        );
+      }
+      if (job.repairQuoteStatus === JobApprovalStatus.PENDING) {
+        throw new ConflictException(
+          'The customer must respond to the current repair quote first.',
+        );
+      }
+
+      const repairQuote = {
+        parts: (dto.parts ?? []).map(({ label, quantity, unitPrice }) => ({
+          label,
+          quantity,
+          unitPrice,
+        })),
+        labour: dto.labour,
+      } satisfies Prisma.InputJsonObject;
+      await tx.job.update({
+        where: { id: jobId },
+        data: {
+          diagnosis: dto.diagnosis,
+          repairQuote,
+          repairQuoteStatus: JobApprovalStatus.PENDING,
+          repairQuoteSubmittedAt: now,
+          repairQuoteRespondedAt: null,
+        },
+      });
+      await this.audit.log(
+        {
+          entityType: 'Job',
+          entityId: jobId,
+          action: 'REPAIR_QUOTE_SUBMITTED',
+          actorId: technicianUserId,
+          metadata: { diagnosis: dto.diagnosis, ...repairQuote },
+        },
+        tx,
+      );
+    });
+
+    const updated = await this.findJob(jobId);
+    await this.publishToJobChat(jobId);
+    this.events.notifyUser(updated.customerId, 'job:updated', {
+      jobId,
+      repairQuoteStatus: updated.repairQuoteStatus,
+    });
+    return this.toResponse(updated, 'technician');
+  }
+
+  async respondToRepairQuote(
+    customerId: string,
+    jobId: string,
+    dto: RespondToWorkProposalDto,
+  ) {
+    const now = new Date();
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "jobs" WHERE "id" = ${jobId} FOR UPDATE`;
+      const job = await tx.job.findFirst({
+        where: {
+          id: jobId,
+          customerId,
+          status: { in: [JobStatus.ASSIGNED, JobStatus.PAUSED] },
+        },
+      });
+      if (!job) throw new NotFoundException('Assigned job not found.');
+      if (job.repairQuoteStatus !== JobApprovalStatus.PENDING) {
+        throw new ConflictException('There is no repair quote awaiting a response.');
+      }
+      const status = dto.approved
+        ? JobApprovalStatus.APPROVED
+        : JobApprovalStatus.DECLINED;
+      await tx.job.update({
+        where: { id: jobId },
+        data: {
+          repairQuoteStatus: status,
+          repairQuoteRespondedAt: now,
+          ...(dto.approved && { workStatus: JobWorkStatus.IN_PROGRESS }),
+        },
+      });
+      await this.audit.log(
+        {
+          entityType: 'Job',
+          entityId: jobId,
+          action: dto.approved
+            ? 'REPAIR_QUOTE_APPROVED'
+            : 'REPAIR_QUOTE_DECLINED',
+          actorId: customerId,
+          fromStatus: JobApprovalStatus.PENDING,
+          toStatus: status,
+        },
+        tx,
+      );
+    });
+
+    const updated = await this.findJob(jobId);
+    await this.publishToJobChat(jobId);
+    if (updated.technician?.userId) {
+      this.events.notifyUser(updated.technician.userId, 'job:updated', {
+        jobId,
+        repairQuoteStatus: updated.repairQuoteStatus,
+        workStatus: updated.workStatus,
+      });
+    }
+    return this.toResponse(updated, 'customer');
+  }
+
+  async submitAdditionalWork(
+    technicianUserId: string,
+    jobId: string,
+    dto: SubmitAdditionalWorkDto,
+  ) {
+    const now = new Date();
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "jobs" WHERE "id" = ${jobId} FOR UPDATE`;
+      const job = await tx.job.findFirst({
+        where: {
+          id: jobId,
+          technician: { is: { userId: technicianUserId } },
+          status: { in: [JobStatus.ASSIGNED, JobStatus.PAUSED] },
+        },
+      });
+      if (!job) throw new NotFoundException('Assigned job not found.');
+      if (
+        job.cooperationStatus !== JobCooperationStatus.CONFIRMED ||
+        job.repairQuoteStatus !== JobApprovalStatus.APPROVED ||
+        (job.workStatus !== JobWorkStatus.IN_PROGRESS &&
+          job.workStatus !== JobWorkStatus.ON_HOLD)
+      ) {
+        throw new ConflictException(
+          'Additional work can only be proposed during an approved repair.',
+        );
+      }
+      if (job.additionalWorkStatus === JobApprovalStatus.PENDING) {
+        throw new ConflictException(
+          'The customer must respond to the current additional-work proposal first.',
+        );
+      }
+
+      const additionalWork = {
+        reason: dto.reason,
+        parts: (dto.parts ?? []).map(({ label, quantity, unitPrice }) => ({
+          label,
+          quantity,
+          unitPrice,
+        })),
+        labour: dto.labour,
+      } satisfies Prisma.InputJsonObject;
+      await tx.job.update({
+        where: { id: jobId },
+        data: {
+          additionalWork,
+          additionalWorkStatus: JobApprovalStatus.PENDING,
+          additionalWorkSubmittedAt: now,
+          additionalWorkRespondedAt: null,
+        },
+      });
+      await this.audit.log(
+        {
+          entityType: 'Job',
+          entityId: jobId,
+          action: 'ADDITIONAL_WORK_SUBMITTED',
+          actorId: technicianUserId,
+          metadata: additionalWork,
+        },
+        tx,
+      );
+    });
+
+    const updated = await this.findJob(jobId);
+    await this.publishToJobChat(jobId);
+    this.events.notifyUser(updated.customerId, 'job:updated', {
+      jobId,
+      additionalWorkStatus: updated.additionalWorkStatus,
+    });
+    return this.toResponse(updated, 'technician');
+  }
+
+  async respondToAdditionalWork(
+    customerId: string,
+    jobId: string,
+    dto: RespondToWorkProposalDto,
+  ) {
+    const now = new Date();
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "jobs" WHERE "id" = ${jobId} FOR UPDATE`;
+      const job = await tx.job.findFirst({
+        where: {
+          id: jobId,
+          customerId,
+          status: { in: [JobStatus.ASSIGNED, JobStatus.PAUSED] },
+        },
+      });
+      if (!job) throw new NotFoundException('Assigned job not found.');
+      if (job.additionalWorkStatus !== JobApprovalStatus.PENDING) {
+        throw new ConflictException(
+          'There is no additional-work proposal awaiting a response.',
+        );
+      }
+      const status = dto.approved
+        ? JobApprovalStatus.APPROVED
+        : JobApprovalStatus.DECLINED;
+      await tx.job.update({
+        where: { id: jobId },
+        data: {
+          additionalWorkStatus: status,
+          additionalWorkRespondedAt: now,
+        },
+      });
+      await this.audit.log(
+        {
+          entityType: 'Job',
+          entityId: jobId,
+          action: dto.approved
+            ? 'ADDITIONAL_WORK_APPROVED'
+            : 'ADDITIONAL_WORK_DECLINED',
+          actorId: customerId,
+          fromStatus: JobApprovalStatus.PENDING,
+          toStatus: status,
+        },
+        tx,
+      );
+    });
+
+    const updated = await this.findJob(jobId);
+    await this.publishToJobChat(jobId);
+    if (updated.technician?.userId) {
+      this.events.notifyUser(updated.technician.userId, 'job:updated', {
+        jobId,
+        additionalWorkStatus: updated.additionalWorkStatus,
+      });
+    }
+    return this.toResponse(updated, 'customer');
+  }
+
+  async recordRepairSettlement(
+    userId: string,
+    jobId: string,
+    dto: RecordRepairSettlementDto,
+  ) {
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "jobs" WHERE "id" = ${jobId} FOR UPDATE`;
+      const job = await tx.job.findFirst({
+        where: {
+          id: jobId,
+          customerId: userId,
+          status: { in: [JobStatus.ASSIGNED, JobStatus.PAUSED, JobStatus.COMPLETED] },
+        },
+      });
+      if (!job) throw new NotFoundException('Assigned job not found.');
+      if (
+        job.workStatus !== JobWorkStatus.COMPLETED ||
+        job.repairQuoteStatus !== JobApprovalStatus.APPROVED ||
+        job.additionalWorkStatus === JobApprovalStatus.PENDING
+      ) {
+        throw new ConflictException(
+          'Repair settlement can only be recorded after the approved work is complete.',
+        );
+      }
+      await tx.job.update({
+        where: { id: jobId },
+        data: {
+          repairSettlementMethod: dto.method,
+          repairSettlementAmount: dto.amount,
+          repairSettlementRecordedAt: new Date(),
+          repairSettlementRecordedById: userId,
+        },
+      });
+      await this.audit.log(
+        {
+          entityType: 'Job',
+          entityId: jobId,
+          action: 'REPAIR_SETTLEMENT_RECORDED',
+          actorId: userId,
+          metadata: { method: dto.method, amount: dto.amount },
+        },
+        tx,
+      );
+    });
+    await this.publishToJobChat(jobId);
+    return this.getCustomerJob(userId, jobId);
+  }
+
   async autoCompleteAfterConfirmation(jobId: string, dueAtValue: string) {
     const dueAt = new Date(dueAtValue);
     if (Number.isNaN(dueAt.getTime())) {
@@ -4038,6 +4386,7 @@ export class JobsService {
       longitude: number;
     },
     includeOffline = false,
+    includeBelowMinimumScore = false,
   ): Promise<MatchCandidate[]> {
     const serviceName = this.normalizeService(input.otherServiceName ?? '');
     const technicians = await this.prisma.$queryRaw<
@@ -4109,7 +4458,12 @@ export class JobsService {
         technician.rejectionCount,
         technician.cancellationCount,
       );
-      if (adjustedScore < JOB_MINIMUM_MATCH_SCORE) continue;
+      if (
+        adjustedScore < JOB_MINIMUM_MATCH_SCORE &&
+        !includeBelowMinimumScore
+      ) {
+        continue;
+      }
       matches.push({
         technicianId: technician.technicianId,
         matchScore: adjustedScore,
@@ -4232,6 +4586,8 @@ export class JobsService {
     job: JobWithDetails,
     viewer: 'customer' | 'technician' | 'admin',
   ) {
+    const quote = this.jsonObject(job.repairQuote);
+    const additionalWork = this.jsonObject(job.additionalWork);
     const showContactDetails =
       viewer === 'admin' ||
       job.cooperationStatus === JobCooperationStatus.CONFIRMED;
@@ -4340,9 +4696,44 @@ export class JobsService {
       currency: job.currency,
       priority: job.priority,
       requestType: job.requestType,
+      scheduledFor: job.scheduledFor?.toISOString().slice(0, 10) ?? null,
       status: job.status,
       workStatus: job.workStatus,
       workStatusReason: job.workStatusReason,
+      quote: quote
+        ? {
+            diagnosis: job.diagnosis ?? '',
+            parts: Array.isArray(quote.parts) ? quote.parts : [],
+            labour: typeof quote.labour === 'number' ? quote.labour : 0,
+          }
+        : null,
+      quoteStatus: job.repairQuoteStatus,
+      quoteSubmittedAt: job.repairQuoteSubmittedAt,
+      quoteRespondedAt: job.repairQuoteRespondedAt,
+      additionalWork: additionalWork
+        ? {
+            reason:
+              typeof additionalWork.reason === 'string'
+                ? additionalWork.reason
+                : '',
+            parts: Array.isArray(additionalWork.parts)
+              ? additionalWork.parts
+              : [],
+            labour:
+              typeof additionalWork.labour === 'number'
+                ? additionalWork.labour
+                : 0,
+          }
+        : null,
+      additionalWorkStatus: job.additionalWorkStatus,
+      additionalWorkApproved:
+        job.additionalWorkStatus === JobApprovalStatus.APPROVED,
+      additionalWorkSubmittedAt: job.additionalWorkSubmittedAt,
+      additionalWorkRespondedAt: job.additionalWorkRespondedAt,
+      repairSettlementMethod: job.repairSettlementMethod,
+      repairSettlementAmount: job.repairSettlementAmount,
+      repairSettlementRecordedAt: job.repairSettlementRecordedAt,
+      settlementMethod: this.settlementLabel(job.repairSettlementMethod),
       completionConfirmationDueAt: job.completionConfirmationDueAt,
       completionConfirmedAt: job.completionConfirmedAt,
       completionAutoCompletedAt: job.completionAutoCompletedAt,
@@ -4367,21 +4758,27 @@ export class JobsService {
         customerRequested: Boolean(job.customerResumeRequestedAt),
         technicianRequested: Boolean(job.technicianResumeRequestedAt),
       },
-      bookingPayment: job.bookingPayment
-        ? {
-            id: job.bookingPayment.id,
-            externalPaymentId: job.bookingPayment.externalPaymentId,
-            requestType: job.bookingPayment.requestType,
-            serviceCategory: job.bookingPayment.serviceCategory,
-            amount: job.bookingPayment.amount,
-            currency: 'RWF',
-            status: job.bookingPayment.status,
-            paidAt: job.bookingPayment.paidAt,
-            validUntil: job.bookingPayment.validUntil,
-            remainingValiditySeconds:
-              job.bookingPayment.remainingValiditySeconds,
-          }
-        : null,
+      ...(viewer !== 'technician' && {
+        bookingPayment: job.bookingPayment
+          ? {
+              id: job.bookingPayment.id,
+              externalPaymentId: job.bookingPayment.externalPaymentId,
+              requestType: job.bookingPayment.requestType,
+              serviceCategory: job.bookingPayment.serviceCategory,
+              amount: job.bookingPayment.amount,
+              currency: 'RWF',
+              status: job.bookingPayment.status,
+              paidAt: job.bookingPayment.paidAt,
+              validUntil: job.bookingPayment.validUntil,
+              provider:
+                job.bookingPayment.paymentTransaction?.provider ??
+                job.bookingPayment.paymentClaim?.paymentMethod ??
+                null,
+              remainingValiditySeconds:
+                job.bookingPayment.remainingValiditySeconds,
+            }
+          : null,
+      }),
       assignedAt: job.assignedAt,
       completedAt: job.completedAt,
       cancellationReason: job.cancellationReason,
@@ -4488,6 +4885,22 @@ export class JobsService {
     serviceCategory?: { name: string } | null;
   }) {
     return job.serviceCategory?.name ?? job.otherServiceName;
+  }
+
+  private jsonObject(value: Prisma.JsonValue | null): Prisma.JsonObject | null {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    return value;
+  }
+
+  private settlementLabel(method: JobSettlementMethod | null) {
+    if (!method) return null;
+    const labels: Record<JobSettlementMethod, string> = {
+      [JobSettlementMethod.FUNDI]: 'Fundi',
+      [JobSettlementMethod.CASH]: 'Cash',
+      [JobSettlementMethod.MOBILE_MONEY]: 'Mobile Money',
+      [JobSettlementMethod.OTHER]: 'Other',
+    };
+    return labels[method];
   }
 
   private async releaseAssignment(

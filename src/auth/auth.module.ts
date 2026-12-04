@@ -12,6 +12,7 @@ import { SmsModule } from '../sms/sms.module';
 import { UsersModule } from '../users/users.module';
 import { FirebaseModule } from './firebase.module';
 import { GoogleAuthService } from './google-auth.service';
+import { EmailService } from '../email/email.service';
 
 @Module({
   imports: [
@@ -29,6 +30,7 @@ import { GoogleAuthService } from './google-auth.service';
     TotpCryptoService,
     DevOnlyGuard,
     GoogleAuthService,
+    EmailService,
   ],
   exports: [AuthService, JwtStrategy, TotpCryptoService, PassportModule],
 })

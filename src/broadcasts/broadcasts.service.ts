@@ -26,7 +26,7 @@ import {
 
 interface Recipient {
   id: string;
-  phoneNumber: string;
+  phoneNumber: string | null;
 }
 
 export interface AudienceCounts {
@@ -55,7 +55,7 @@ export class BroadcastsService {
     const recipients = await this.resolveRecipients(audience.roles);
     return {
       userCount: recipients.length,
-      smsRecipientCount: recipients.filter((user) => user.phoneNumber.trim().length > 0)
+      smsRecipientCount: recipients.filter((user) => (user.phoneNumber ?? '').trim().length > 0)
         .length,
       // Every recipient has an inbox, so the in-app reach equals the audience size.
       inAppRecipientCount: recipients.length,
@@ -106,7 +106,11 @@ export class BroadcastsService {
     const smsRequested = channels.includes(BroadcastChannel.SMS);
     const inAppRequested = channels.includes(BroadcastChannel.IN_APP);
     const smsRecipients = smsRequested
-      ? recipients.filter((user) => user.phoneNumber.trim().length > 0)
+      ? recipients.filter(
+          (user): user is Recipient & { phoneNumber: string } =>
+            typeof user.phoneNumber === 'string' &&
+            user.phoneNumber.trim().length > 0,
+        )
       : [];
 
     const broadcast = await this.prisma.broadcast.create({

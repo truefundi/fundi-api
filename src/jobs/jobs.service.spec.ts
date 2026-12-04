@@ -381,7 +381,7 @@ describe('JobsService location matching', () => {
         findFirst: jest.fn().mockResolvedValue({ id: categoryId }),
       },
       $queryRaw: jest.fn().mockResolvedValue([
-        { technicianId: 'tech-offline', distanceMeters: 800, rejectionCount: 0, cancellationCount: 0 },
+        { technicianId: 'tech-offline', distanceMeters: 40_000, rejectionCount: 20, cancellationCount: 0 },
         { technicianId: 'tech-company', distanceMeters: 1_200, rejectionCount: 0, cancellationCount: 0 },
       ]),
       technicianProfile: {
@@ -432,11 +432,17 @@ describe('JobsService location matching', () => {
       (prisma.$queryRaw.mock.calls[0] as unknown[]).slice(1),
     ).toContain(true);
     expect(matches).toEqual([
-      expect.objectContaining({ technicianId: 'tech-offline', availabilityStatus: 'OFFLINE', company: null }),
       expect.objectContaining({
         technicianId: 'tech-company',
         availabilityStatus: 'ONLINE',
         company: { id: 'company-1', name: 'Pipe Pros Ltd' },
+        matchAccuracy: 99,
+      }),
+      expect.objectContaining({
+        technicianId: 'tech-offline',
+        availabilityStatus: 'OFFLINE',
+        company: null,
+        matchAccuracy: 28,
       }),
     ]);
   });

@@ -28,12 +28,25 @@ describe('Mobile payment modes and simulated checkout', () => {
   const now = new Date('2026-11-24T12:00:00Z');
 
   function setup(environment = 'development') {
-    const settings = new Map(
+    const settings = new Map<
+      MobilePaymentProvider,
+      {
+        provider: MobilePaymentProvider;
+        isEnabled: boolean;
+        apiEnabled: boolean;
+        paymentCode: string | null;
+        instructions: string | null;
+        updatedAt: Date;
+      }
+    >(
       Object.values(MobilePaymentProvider).map((provider) => [
         provider,
         {
           provider,
+          isEnabled: true,
           apiEnabled: false,
+          paymentCode: '*182*8*1*merchant#',
+          instructions: 'Dial the code to pay.',
           updatedAt: now,
         },
       ]),
@@ -52,11 +65,26 @@ describe('Mobile payment modes and simulated checkout', () => {
             update,
           }: {
             where: { provider: MobilePaymentProvider };
-            update: { apiEnabled: boolean };
+            update: {
+              isEnabled?: boolean;
+              apiEnabled?: boolean;
+              paymentCode?: string | null;
+              instructions?: string | null;
+            };
           }) => {
+            const previous = settings.get(where.provider);
             const saved = {
               provider: where.provider,
-              apiEnabled: update.apiEnabled,
+              isEnabled: update.isEnabled ?? previous?.isEnabled ?? false,
+              apiEnabled: update.apiEnabled ?? previous?.apiEnabled ?? false,
+              paymentCode:
+                update.paymentCode === undefined
+                  ? previous?.paymentCode ?? null
+                  : update.paymentCode,
+              instructions:
+                update.instructions === undefined
+                  ? previous?.instructions ?? null
+                  : update.instructions,
               updatedAt: now,
             };
             settings.set(where.provider, saved);
@@ -168,7 +196,11 @@ describe('Mobile payment modes and simulated checkout', () => {
         mode: 'MANUAL',
       }),
     ]);
-    await providers.update(MobilePaymentProvider.MTN, true, 'admin-1');
+    await providers.update(
+      MobilePaymentProvider.MTN,
+      { isEnabled: true, apiEnabled: true },
+      'admin-1',
+    );
     expect(await providers.list()).toEqual([
       expect.objectContaining({
         provider: 'MTN',
@@ -191,8 +223,16 @@ describe('Mobile payment modes and simulated checkout', () => {
       }),
       tx,
     );
-    await providers.update(MobilePaymentProvider.AIRTEL, true, 'admin-1');
-    await providers.update(MobilePaymentProvider.MTN, false, 'admin-1');
+    await providers.update(
+      MobilePaymentProvider.AIRTEL,
+      { apiEnabled: true },
+      'admin-1',
+    );
+    await providers.update(
+      MobilePaymentProvider.MTN,
+      { apiEnabled: false },
+      'admin-1',
+    );
     expect(await providers.list()).toEqual([
       expect.objectContaining({ provider: 'MTN', mode: 'MANUAL' }),
       expect.objectContaining({ provider: 'AIRTEL', mode: 'API' }),
@@ -205,6 +245,42 @@ describe('Mobile payment modes and simulated checkout', () => {
     expect(await providers.list()).toEqual([
       expect.objectContaining({ provider: 'MTN', mode: 'MANUAL' }),
       expect.objectContaining({ provider: 'AIRTEL', mode: 'MANUAL' }),
+    ]);
+  });
+
+  it('requires manual instructions before enabling a customer payment method', async () => {
+    const { providers, settings } = setup();
+    settings.get(MobilePaymentProvider.AIRTEL)!.paymentCode = null;
+    settings.get(MobilePaymentProvider.AIRTEL)!.isEnabled = false;
+    await expect(
+      providers.update(
+        MobilePaymentProvider.AIRTEL,
+        { isEnabled: true, apiEnabled: false },
+        'admin-1',
+      ),
+    ).rejects.toThrow('Add the manual payment code before enabling this payment method.');
+
+    await providers.update(
+      MobilePaymentProvider.AIRTEL,
+      {
+        isEnabled: true,
+        apiEnabled: false,
+        paymentCode: '*182*8*1*merchant#',
+        instructions: 'Dial the code and enter the amount.',
+      },
+      'admin-1',
+    );
+    expect(await providers.listEnabled()).toEqual([
+      expect.objectContaining({
+        provider: MobilePaymentProvider.MTN,
+        isEnabled: true,
+      }),
+      expect.objectContaining({
+        provider: MobilePaymentProvider.AIRTEL,
+        isEnabled: true,
+        paymentCode: '*182*8*1*merchant#',
+        instructions: 'Dial the code and enter the amount.',
+      }),
     ]);
   });
 
@@ -222,21 +298,33 @@ describe('Mobile payment modes and simulated checkout', () => {
         }),
       );
       await expect(
-        providers.update(MobilePaymentProvider.MTN, true, 'admin-1'),
+        providers.update(
+          MobilePaymentProvider.MTN,
+          { apiEnabled: true },
+          'admin-1',
+        ),
       ).rejects.toBeInstanceOf(ServiceUnavailableException);
       await expect(service.initiate(customerId, dto)).rejects.toBeInstanceOf(
         ServiceUnavailableException,
       );
       expect(tx.bookingPayment.create).not.toHaveBeenCalled();
       await expect(
-        providers.update(MobilePaymentProvider.MTN, false, 'admin-1'),
+        providers.update(
+          MobilePaymentProvider.MTN,
+          { apiEnabled: false },
+          'admin-1',
+        ),
       ).resolves.toMatchObject({ mode: 'MANUAL' });
     },
   );
 
   it('enforces the selected provider mode server-side', async () => {
     const { service, providers, tx, events } = setup();
-    await providers.update(MobilePaymentProvider.MTN, true, 'admin-1');
+    await providers.update(
+      MobilePaymentProvider.MTN,
+      { apiEnabled: true },
+      'admin-1',
+    );
     await expect(
       service.initiate(customerId, {
         ...dto,
@@ -254,7 +342,7 @@ describe('Mobile payment modes and simulated checkout', () => {
     async (provider) => {
       const { service, providers, tx, events, payments, prisma } =
         setup('test');
-      await providers.update(provider, true, 'admin-1');
+      await providers.update(provider, { apiEnabled: true }, 'admin-1');
       let committed = false;
       prisma.$transaction.mockImplementationOnce(async (work) => {
         const result = await work(tx);
@@ -316,11 +404,19 @@ describe('Mobile payment modes and simulated checkout', () => {
 
   it('replays the same payment even after disabling the provider without charging or notifying twice', async () => {
     const { service, providers, tx, events, payments } = setup();
-    await providers.update(MobilePaymentProvider.MTN, true, 'admin-1');
+    await providers.update(
+      MobilePaymentProvider.MTN,
+      { apiEnabled: true },
+      'admin-1',
+    );
     const first = await service.initiate(customerId, dto);
     const saved = await tx.paymentTransaction.create.mock.results[0].value;
     tx.paymentTransaction.findUnique.mockResolvedValue(saved);
-    await providers.update(MobilePaymentProvider.MTN, false, 'admin-1');
+    await providers.update(
+      MobilePaymentProvider.MTN,
+      { apiEnabled: false },
+      'admin-1',
+    );
     expect(await service.initiate(customerId, dto)).toEqual(first);
     expect(tx.bookingPayment.create).toHaveBeenCalledTimes(1);
     expect(tx.paymentTransaction.create).toHaveBeenCalledTimes(1);
@@ -333,7 +429,11 @@ describe('Mobile payment modes and simulated checkout', () => {
 
   it('does not start another payment while a manual claim awaits review', async () => {
     const { service, providers, tx } = setup();
-    await providers.update(MobilePaymentProvider.MTN, true, 'admin-1');
+    await providers.update(
+      MobilePaymentProvider.MTN,
+      { apiEnabled: true },
+      'admin-1',
+    );
     tx.paymentClaim.findFirst.mockResolvedValue({ id: 'pending-claim' });
     await expect(service.initiate(customerId, dto)).rejects.toMatchObject({
       response: expect.objectContaining({ existingClaimId: 'pending-claim' }),
@@ -343,7 +443,11 @@ describe('Mobile payment modes and simulated checkout', () => {
 
   it('does not issue a payment without signing configuration or notify on a failed transaction', async () => {
     const { service, providers, config, tx, events, prisma } = setup();
-    await providers.update(MobilePaymentProvider.MTN, true, 'admin-1');
+    await providers.update(
+      MobilePaymentProvider.MTN,
+      { apiEnabled: true },
+      'admin-1',
+    );
     config.get.mockImplementation((key) =>
       key === 'environment' ? 'development' : undefined,
     );

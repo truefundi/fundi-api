@@ -30,6 +30,7 @@ import { ListUsersQueryDto } from './dto/list-users-query.dto';
 import { PaginatedUsersResponseDto } from './dto/paginated-users-response.dto';
 import { UserResponseDto } from './dto/user-response.dto';
 import { SwitchRoleDto } from './dto/switch-role.dto';
+import { FirebaseTokenDto } from '../auth/dto/firebase-token.dto';
 import {
   Auth,
   StaffAuth,
@@ -85,6 +86,31 @@ export class UsersController {
     @Body() body: UpdateAccountDto,
   ) {
     return this.usersService.updateAccount(request.user.userId, body);
+  }
+
+  @Post('me/google-account')
+  @BearerOnly()
+  @UseGuards(AuthGuard('jwt'))
+  @ApiBearerAuth('accessToken')
+  @ApiOperation({
+    summary: 'Link a verified Google account to the current Fundi account',
+  })
+  @ApiTokenRequired()
+  @ApiBadRequest(
+    'The Firebase ID token must belong to a Google account with verified email.',
+  )
+  @ApiConflict(
+    'The Google email does not match the saved profile email, or the Google account is already linked elsewhere.',
+  )
+  @ApiValidationFailed()
+  async linkGoogleAccount(
+    @Req() request: { user: { userId: string } },
+    @Body() body: FirebaseTokenDto,
+  ) {
+    return this.usersService.linkGoogleAccount(
+      request.user.userId,
+      body.idToken,
+    );
   }
 
   // Allows a signed-in user to permanently delete their own account.

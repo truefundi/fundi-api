@@ -107,6 +107,13 @@ describe('UsersService', () => {
     const firebaseAccountDeletion = {
       processUid: jest.fn().mockResolvedValue(true),
     };
+    const firebaseIdentity = {
+      verifyIdToken: jest.fn().mockResolvedValue({
+        uid: 'firebase-user-1',
+        email: 'john@example.com',
+        email_verified: true,
+      }),
+    };
     const service = new UsersService(
       prisma as unknown as PrismaService,
       policy as never,
@@ -114,8 +121,15 @@ describe('UsersService', () => {
       audit as never,
       events as never,
       firebaseAccountDeletion as unknown as import('./firebase-account-deletion.service').FirebaseAccountDeletionService,
+      firebaseIdentity as never,
     );
-    return { service, prisma, transaction, firebaseAccountDeletion };
+    return {
+      service,
+      prisma,
+      transaction,
+      firebaseAccountDeletion,
+      firebaseIdentity,
+    };
   };
 
   // Mirrors of the fields UserResponseDto documents. The service must select
@@ -137,6 +151,78 @@ describe('UsersService', () => {
     const args = (prisma.user.findMany as jest.Mock).mock.calls[0][0];
     return { ...args, where: args.where.AND[0] };
   };
+
+  describe('Google account linking', () => {
+    it('links a verified Google identity to the signed-in matching account', async () => {
+      const { service, transaction, firebaseIdentity } = createService();
+      transaction.user.findUnique
+        .mockResolvedValueOnce({
+          id: technician.id,
+          email: 'john@example.com',
+          firebaseUid: null,
+        })
+        .mockResolvedValueOnce(null);
+
+      await expect(
+        service.linkGoogleAccount(technician.id, 'firebase-id-token'),
+      ).resolves.toEqual({
+        googleLinked: true,
+        email: 'john@example.com',
+      });
+
+      expect(firebaseIdentity.verifyIdToken).toHaveBeenCalledWith(
+        'firebase-id-token',
+      );
+      expect(transaction.user.update).toHaveBeenCalledWith({
+        where: { id: technician.id },
+        data: { firebaseUid: 'firebase-user-1' },
+      });
+    });
+
+    it('requires the Google email to be verified', async () => {
+      const { service, transaction, firebaseIdentity } = createService();
+      firebaseIdentity.verifyIdToken.mockResolvedValue({
+        uid: 'firebase-user-1',
+        email: 'john@example.com',
+        email_verified: false,
+      });
+
+      await expect(
+        service.linkGoogleAccount(technician.id, 'firebase-id-token'),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(transaction.user.update).not.toHaveBeenCalled();
+    });
+
+    it('requires the verified Google email to match the saved Fundi email', async () => {
+      const { service, transaction } = createService();
+      transaction.user.findUnique.mockResolvedValueOnce({
+        id: technician.id,
+        email: 'different@example.com',
+        firebaseUid: null,
+      });
+
+      await expect(
+        service.linkGoogleAccount(technician.id, 'firebase-id-token'),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(transaction.user.update).not.toHaveBeenCalled();
+    });
+
+    it('does not move a Google identity from another Fundi account', async () => {
+      const { service, transaction } = createService();
+      transaction.user.findUnique
+        .mockResolvedValueOnce({
+          id: technician.id,
+          email: 'john@example.com',
+          firebaseUid: null,
+        })
+        .mockResolvedValueOnce({ id: adminId });
+
+      await expect(
+        service.linkGoogleAccount(technician.id, 'firebase-id-token'),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(transaction.user.update).not.toHaveBeenCalled();
+    });
+  });
 
   describe('findAll pagination', () => {
     // Pages are fetched from the database with skip/take, never in memory.

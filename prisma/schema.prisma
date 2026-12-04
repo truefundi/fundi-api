@@ -12,6 +12,19 @@ enum JobWorkStatus {
   COMPLETED
 }
 
+enum JobApprovalStatus {
+  PENDING
+  APPROVED
+  DECLINED
+}
+
+enum JobSettlementMethod {
+  FUNDI
+  CASH
+  MOBILE_MONEY
+  OTHER
+}
+
 enum TechnicianBusinessType {
   INDIVIDUAL
   COMPANY
@@ -57,41 +70,42 @@ datasource db {
 }
 
 model User {
-  id                  String                      @id @default(uuid())
-  email               String?                     @unique
-  phoneNumber         String                      @unique
-  firebaseUid         String?                     @unique
-  fullName            String
-  role                UserRole                    @default(CUSTOMER)
-  status              UserStatus                  @default(ACTIVE)
-  phoneVerifiedAt     DateTime?
-  createdAt           DateTime                    @default(now())
-  updatedAt           DateTime                    @updatedAt
-  passwordHash        String?
-  pinHash             String?
-  totpSecret          String?
-  totpEnabledAt       DateTime?
-  customerJobs        Job[]                       @relation("JobCustomer")
-  refreshTokens       RefreshToken[]
-  technicianProfile   TechnicianProfile?
-  bookingPayments     BookingPayment[]
-  phoneVerifications  CustomerPhoneVerification[]
-  chatMemberships     ChatRoomMember[]
-  chatMessageReads    ChatMessageRead[]
-  resolvedDisputes    Dispute[]                   @relation("DisputeResolver")
-  notifications       Notification[]
-  pushTokens          PushToken[]
-  createdAds          Ad[]                        @relation("AdCreatedBy")
-  createdBroadcasts   Broadcast[]                 @relation("BroadcastCreatedBy")
-  passkeyCredentials  PasskeyCredential[]
-  submittedRatings    JobRating[]                 @relation("JobRatingSubmittedBy")
-  customerRatings     JobRating[]                 @relation("JobRatingCustomer")
-  verifiedCompanies   Company[]                   @relation("CompanyVerifiedBy")
-  paymentClaims       PaymentClaim[]              @relation("PaymentClaimCustomer")
-  reviewedClaims      PaymentClaim[]              @relation("PaymentClaimReviewer")
-  paymentTransactions PaymentTransaction[]
-  staffPermissions    StaffPermission[]           @relation("StaffPermissionOwner")
-  grantedPermissions  StaffPermission[]           @relation("StaffPermissionGrantor")
+  id                     String                      @id @default(uuid())
+  email                  String?                     @unique
+  phoneNumber            String?                     @unique
+  firebaseUid            String?                     @unique
+  fullName               String
+  role                   UserRole                    @default(CUSTOMER)
+  status                 UserStatus                  @default(ACTIVE)
+  phoneVerifiedAt        DateTime?
+  createdAt              DateTime                    @default(now())
+  updatedAt              DateTime                    @updatedAt
+  passwordHash           String?
+  pinHash                String?
+  totpSecret             String?
+  totpEnabledAt          DateTime?
+  customerJobs           Job[]                       @relation("JobCustomer")
+  refreshTokens          RefreshToken[]
+  technicianProfile      TechnicianProfile?
+  bookingPayments        BookingPayment[]
+  phoneVerifications     CustomerPhoneVerification[]
+  chatMemberships        ChatRoomMember[]
+  chatMessageReads       ChatMessageRead[]
+  resolvedDisputes       Dispute[]                   @relation("DisputeResolver")
+  notifications          Notification[]
+  pushTokens             PushToken[]
+  createdAds             Ad[]                        @relation("AdCreatedBy")
+  createdBroadcasts      Broadcast[]                 @relation("BroadcastCreatedBy")
+  passkeyCredentials     PasskeyCredential[]
+  submittedRatings       JobRating[]                 @relation("JobRatingSubmittedBy")
+  customerRatings        JobRating[]                 @relation("JobRatingCustomer")
+  recordedJobSettlements Job[]                       @relation("JobSettlementRecorder")
+  verifiedCompanies      Company[]                   @relation("CompanyVerifiedBy")
+  paymentClaims          PaymentClaim[]              @relation("PaymentClaimCustomer")
+  reviewedClaims         PaymentClaim[]              @relation("PaymentClaimReviewer")
+  paymentTransactions    PaymentTransaction[]
+  staffPermissions       StaffPermission[]           @relation("StaffPermissionOwner")
+  grantedPermissions     StaffPermission[]           @relation("StaffPermissionGrantor")
 
   @@map("users")
 }
@@ -356,70 +370,85 @@ model TechnicianDocumentService {
 }
 
 model Job {
-  id                          String                     @id @default(uuid())
-  reference                   String                     @unique
-  customerId                  String
-  technicianId                String?
-  companyId                   String?
-  serviceCategoryId           String?
-  otherServiceName            String?
-  description                 String
-  locationAddress             String
-  latitude                    Float
-  longitude                   Float
-  location                    Unsupported("geography")?
-  offeredAmount               Int
-  currency                    String                     @default("RWF")
-  priority                    JobPriority                @default(NORMAL)
-  requestType                 JobRequestType             @default(NORMAL)
-  status                      JobStatus                  @default(OPEN)
-  cooperationStatus           JobCooperationStatus       @default(PENDING)
-  dispatchStatus              JobDispatchStatus          @default(PENDING)
-  dispatchRound               Int                        @default(1)
+  id                           String                     @id @default(uuid())
+  reference                    String                     @unique
+  customerId                   String
+  technicianId                 String?
+  companyId                    String?
+  serviceCategoryId            String?
+  otherServiceName             String?
+  description                  String
+  locationAddress              String
+  latitude                     Float
+  longitude                    Float
+  location                     Unsupported("geography")?
+  offeredAmount                Int
+  currency                     String                     @default("RWF")
+  priority                     JobPriority                @default(NORMAL)
+  requestType                  JobRequestType             @default(NORMAL)
+  scheduledFor                 DateTime?                  @db.Date
+  status                       JobStatus                  @default(OPEN)
+  cooperationStatus            JobCooperationStatus       @default(PENDING)
+  dispatchStatus               JobDispatchStatus          @default(PENDING)
+  dispatchRound                Int                        @default(1)
   /// SOS: when the customer started the current round of offers. A technician
   /// who only let an earlier offer expire may be asked again in a new round.
-  sosRoundStartedAt           DateTime?
-  workStatus                  JobWorkStatus              @default(PENDING)
-  workStatusReason            String?
-  completionConfirmationDueAt DateTime?
-  completionConfirmedAt       DateTime?
-  completionAutoCompletedAt   DateTime?
-  customerConfirmedAt         DateTime?
-  technicianConfirmedAt       DateTime?
-  customerHiddenAt            DateTime?
-  technicianHiddenAt          DateTime?
-  customerPauseRequestedAt    DateTime?
-  technicianPauseRequestedAt  DateTime?
-  customerResumeRequestedAt   DateTime?
-  technicianResumeRequestedAt DateTime?
-  assignedAt                  DateTime?
-  completedAt                 DateTime?
-  ratingOverall               Int?
-  ratingQuality               Int?
-  ratingProfessionalism       Int?
-  ratingArrival               Int?
-  ratingCommunication         Int?
-  ratingValue                 Int?
-  ratingComment               String?
-  ratedAt                     DateTime?
-  createdAt                   DateTime                   @default(now())
-  updatedAt                   DateTime                   @updatedAt
-  assignmentHistory           JobAssignmentHistory[]
-  media                       JobMedia[]
-  offers                      JobOffer[]
-  conversation                Conversation?
-  bookingPayment              BookingPayment?
-  phoneVerificationId         String?                    @unique
-  phoneVerification           CustomerPhoneVerification? @relation(fields: [phoneVerificationId], references: [id], onDelete: SetNull)
-  cancellationRequests        JobCancellationRequest[]
-  cancellationReason          String?
-  customer                    User                       @relation("JobCustomer", fields: [customerId], references: [id], onDelete: Cascade)
-  serviceCategory             ServiceCategory?           @relation("JobServiceCategory", fields: [serviceCategoryId], references: [id])
-  technician                  TechnicianProfile?         @relation("CurrentJobTechnician", fields: [technicianId], references: [id])
-  company                     Company?                   @relation(fields: [companyId], references: [id], onDelete: SetNull)
-  dispute                     Dispute?
-  chatRooms                   ChatRoom[]
-  customerRating              JobRating?
+  sosRoundStartedAt            DateTime?
+  workStatus                   JobWorkStatus              @default(PENDING)
+  workStatusReason             String?
+  diagnosis                    String?
+  repairQuote                  Json?
+  repairQuoteStatus            JobApprovalStatus?
+  repairQuoteSubmittedAt       DateTime?
+  repairQuoteRespondedAt       DateTime?
+  additionalWork               Json?
+  additionalWorkStatus         JobApprovalStatus?
+  additionalWorkSubmittedAt    DateTime?
+  additionalWorkRespondedAt    DateTime?
+  repairSettlementMethod       JobSettlementMethod?
+  repairSettlementAmount       Int?
+  repairSettlementRecordedAt   DateTime?
+  repairSettlementRecordedById String?
+  completionConfirmationDueAt  DateTime?
+  completionConfirmedAt        DateTime?
+  completionAutoCompletedAt    DateTime?
+  customerConfirmedAt          DateTime?
+  technicianConfirmedAt        DateTime?
+  customerHiddenAt             DateTime?
+  technicianHiddenAt           DateTime?
+  customerPauseRequestedAt     DateTime?
+  technicianPauseRequestedAt   DateTime?
+  customerResumeRequestedAt    DateTime?
+  technicianResumeRequestedAt  DateTime?
+  assignedAt                   DateTime?
+  completedAt                  DateTime?
+  ratingOverall                Int?
+  ratingQuality                Int?
+  ratingProfessionalism        Int?
+  ratingArrival                Int?
+  ratingCommunication          Int?
+  ratingValue                  Int?
+  ratingComment                String?
+  ratedAt                      DateTime?
+  createdAt                    DateTime                   @default(now())
+  updatedAt                    DateTime                   @updatedAt
+  assignmentHistory            JobAssignmentHistory[]
+  media                        JobMedia[]
+  offers                       JobOffer[]
+  conversation                 Conversation?
+  bookingPayment               BookingPayment?
+  phoneVerificationId          String?                    @unique
+  phoneVerification            CustomerPhoneVerification? @relation(fields: [phoneVerificationId], references: [id], onDelete: SetNull)
+  cancellationRequests         JobCancellationRequest[]
+  cancellationReason           String?
+  customer                     User                       @relation("JobCustomer", fields: [customerId], references: [id], onDelete: Cascade)
+  serviceCategory              ServiceCategory?           @relation("JobServiceCategory", fields: [serviceCategoryId], references: [id])
+  technician                   TechnicianProfile?         @relation("CurrentJobTechnician", fields: [technicianId], references: [id])
+  company                      Company?                   @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  dispute                      Dispute?
+  chatRooms                    ChatRoom[]
+  customerRating               JobRating?
+  repairSettlementRecordedBy   User?                      @relation("JobSettlementRecorder", fields: [repairSettlementRecordedById], references: [id], onDelete: SetNull)
 
   @@index([createdAt(sort: Desc), id])
   @@index([status, createdAt(sort: Desc), id])
@@ -431,6 +460,7 @@ model Job {
   @@index([companyId])
   @@index([customerId, customerHiddenAt, createdAt])
   @@index([technicianId, technicianHiddenAt, updatedAt])
+  @@index([repairSettlementRecordedById])
   @@map("jobs")
 }
 
@@ -549,9 +579,12 @@ model BookingPayment {
 
 /// One independent dashboard toggle per mobile money provider. Off means manual review.
 model PaymentProviderSetting {
-  provider   MobilePaymentProvider @id
-  apiEnabled Boolean               @default(false)
-  updatedAt  DateTime              @updatedAt
+  provider      MobilePaymentProvider @id
+  isEnabled     Boolean               @default(false)
+  apiEnabled    Boolean               @default(false)
+  paymentCode   String?
+  instructions  String?
+  updatedAt     DateTime              @updatedAt
 
   @@map("payment_provider_settings")
 }

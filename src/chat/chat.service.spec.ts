@@ -35,6 +35,8 @@ function makeRoom(overrides: Record<string, unknown> = {}) {
       technicianId: technicianProfileId,
       status: JobStatus.ASSIGNED,
       cooperationStatus: JobCooperationStatus.PENDING,
+      customerConfirmedAt: null,
+      technicianConfirmedAt: null,
       description: 'Repair the water tap.',
       serviceCategory: { name: 'Plumbing' },
       otherServiceName: null,
@@ -129,12 +131,28 @@ function createHarness(room = makeRoom()) {
     },
   };
   const prisma = {
+    $queryRaw: jest.fn().mockResolvedValue([]),
     $transaction: jest.fn((work: (client: typeof tx) => Promise<unknown>) =>
       work(tx),
     ),
     chatRoom: { findUnique: jest.fn().mockResolvedValue(room) },
     chatRoomMember: {
+      findMany: jest.fn().mockResolvedValue([
+        {
+          room,
+          id: 'technician-membership',
+          userId: technicianUserId,
+          role: UserRole.TECHNICIAN,
+          blockedAt: null,
+          blockReason: null,
+          archivedAt: null,
+        },
+      ]),
       update: jest.fn().mockResolvedValue({ id: 'owner-membership' }),
+    },
+    chatMessage: {
+      findMany: jest.fn().mockResolvedValue([createdMessage]),
+      findFirst: jest.fn(),
     },
   };
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
@@ -142,7 +160,9 @@ function createHarness(room = makeRoom()) {
     getDownloadUrl: jest.fn().mockResolvedValue(null),
     delete: jest.fn().mockResolvedValue(undefined),
   };
-  const jobs = {};
+  const jobs = {
+    confirmCooperation: jest.fn().mockResolvedValue({ id: jobId }),
+  };
   const realtime = {
     publish: jest.fn(),
     removeUserFromRoom: jest.fn().mockResolvedValue(undefined),
@@ -162,6 +182,7 @@ function createHarness(room = makeRoom()) {
     tx,
     audit,
     storage,
+    jobs,
     realtime,
     createdMessage,
     permissions,
@@ -169,6 +190,87 @@ function createHarness(room = makeRoom()) {
 }
 
 describe('ChatService', () => {
+  it('lists the accepted technician assignment chat for its member', async () => {
+    const { service, prisma } = createHarness();
+    prisma.$queryRaw.mockResolvedValue([
+      {
+        roomId,
+        unreadCount: 2,
+        firstUnreadMessageId: 'message-unread-1',
+      },
+    ]);
+
+    await expect(service.listForMember(technicianUserId)).resolves.toEqual([
+      expect.objectContaining({
+        id: roomId,
+        jobId,
+        unreadCount: 2,
+        firstUnreadMessageId: 'message-unread-1',
+        job: expect.objectContaining({
+          cooperationConfirmations: {
+            customerConfirmedAt: null,
+            technicianConfirmedAt: null,
+          },
+        }),
+        members: expect.arrayContaining([
+          expect.objectContaining({
+            userId: technicianUserId,
+            role: UserRole.TECHNICIAN,
+          }),
+        ]),
+      }),
+    ]);
+    expect(prisma.chatRoomMember.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { userId: technicianUserId, archivedAt: null, blockedAt: null },
+      }),
+    );
+  });
+
+  it('lists messages forward from an unread message when requested', async () => {
+    const { service, prisma } = createHarness();
+    prisma.chatMessage.findFirst.mockResolvedValue({ id: 'message-unread-1' });
+
+    await service.listMessages(
+      ownerId,
+      UserRole.CUSTOMER,
+      roomId,
+      100,
+      undefined,
+      'message-unread-1',
+    );
+
+    expect(prisma.chatMessage.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cursor: { id: 'message-unread-1' },
+        skip: 0,
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        take: 100,
+      }),
+    );
+  });
+
+  it('lets either chat participant confirm cooperation and broadcasts progress', async () => {
+    const { service, jobs, realtime } = createHarness();
+    jobs.confirmCooperation.mockResolvedValue({
+      id: jobId,
+      bookingPayment: { amount: 100 },
+    });
+
+    await service.confirmCooperation(technicianUserId, roomId);
+
+    expect(jobs.confirmCooperation).toHaveBeenCalledWith(
+      technicianUserId,
+      jobId,
+      'technician',
+    );
+    expect(realtime.publish).toHaveBeenCalledWith(
+      roomId,
+      'chat:job:updated',
+      { id: jobId },
+    );
+  });
+
   it('checks staff send access before writing, and rechecks media read access', async () => {
     const { service, tx, permissions, storage } = createHarness();
     permissions.require.mockRejectedValue(new Error('Permission revoked'));
@@ -218,6 +320,57 @@ describe('ChatService', () => {
       'chat:message:new',
       expect.objectContaining({ id: 'message-1' }),
     );
+  });
+
+  it('labels administrative replies so participants can identify the sender', async () => {
+    const adminMessage = makeMessage({
+      id: 'admin-message',
+      senderId: 'admin-1',
+      senderRole: ChatSenderRole.ADMIN,
+      type: ChatMessageType.SYSTEM,
+      text: 'Fundi is checking on this job.',
+    });
+    const { service, prisma, tx, realtime } = createHarness();
+    tx.chatMessage.create.mockResolvedValue(adminMessage);
+    prisma.chatMessage.findMany.mockResolvedValue([adminMessage]);
+
+    await expect(
+      service.postText(
+        'admin-1',
+        UserRole.ADMIN,
+        roomId,
+        'Fundi is checking on this job.',
+      ),
+    ).resolves.toMatchObject({
+      senderId: 'admin-1',
+      senderRole: ChatSenderRole.ADMIN,
+      text: 'Fundi is checking on this job.',
+    });
+    expect(tx.chatMessage.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          senderId: 'admin-1',
+          senderRole: ChatSenderRole.ADMIN,
+          type: ChatMessageType.SYSTEM,
+        }),
+      }),
+    );
+    expect(realtime.publish).toHaveBeenCalledWith(
+      roomId,
+      'chat:message:new',
+      expect.objectContaining({ senderRole: ChatSenderRole.ADMIN }),
+    );
+
+    await expect(
+      service.listMessages(ownerId, UserRole.CUSTOMER, roomId, 100),
+    ).resolves.toMatchObject({
+      items: [
+        expect.objectContaining({
+          senderRole: ChatSenderRole.ADMIN,
+          text: 'Fundi is checking on this job.',
+        }),
+      ],
+    });
   });
 
   it('rejects member messages after the room is disabled', async () => {

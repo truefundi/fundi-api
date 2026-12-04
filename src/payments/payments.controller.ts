@@ -28,6 +28,7 @@ import { ExtendPaymentDto } from './dto/extend-payment.dto';
 import { RecordProcessedPaymentDto } from './dto/record-processed-payment.dto';
 import { UpdateCompletedPaymentDto } from './dto/update-completed-payment.dto';
 import { PaymentQuoteDto } from './dto/payment-quote.dto';
+import { PaymentAvailabilityDto } from './dto/payment-availability.dto';
 import { CreatePaymentClaimDto } from './dto/create-payment-claim.dto';
 import { ListPaymentClaimsDto } from './dto/list-payment-claims.dto';
 import { ReviewPaymentClaimDto } from './dto/review-payment-claim.dto';
@@ -45,6 +46,18 @@ export class PaymentsController {
   @Get('payments/quote')
   quote(@Query() dto: PaymentQuoteDto) {
     return this.payments.quote(dto);
+  }
+
+  @Get('payments/availability')
+  @Auth(UserRole.CUSTOMER)
+  @ApiOperation({
+    summary: 'Check for an unused valid booking payment or latest payment claim',
+  })
+  paymentAvailability(
+    @CurrentUser() user: AuthUser,
+    @Query() dto: PaymentAvailabilityDto,
+  ) {
+    return this.payments.paymentAvailability(user.id, dto);
   }
 
   @Post('payments/mock')

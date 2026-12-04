@@ -58,6 +58,7 @@ export class AdminChatController {
       roomId,
       query.limit,
       query.beforeMessageId,
+      query.afterMessageId,
     );
   }
 

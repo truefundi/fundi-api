@@ -1,6 +1,7 @@
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { PhoneDto } from './phone.dto';
+import { GoogleRegisterDto } from './google-register.dto';
 import { RegisterDto } from './register.dto';
 
 describe('Rwandan phone and registration validation', () => {
@@ -62,5 +63,25 @@ describe('Rwandan phone and registration validation', () => {
     expect(
       validateSync(dto).some((error) => error.property === 'password'),
     ).toBe(true);
+  });
+
+  it('allows Google registration without a phone number', () => {
+    const dto = plainToInstance(GoogleRegisterDto, {
+      idToken: 'firebase-id-token-that-is-long-enough',
+      fullName: 'Amina Example',
+    });
+
+    expect(validateSync(dto)).toHaveLength(0);
+  });
+
+  it('normalizes and validates a phone number when supplied for Google registration', () => {
+    const dto = plainToInstance(GoogleRegisterDto, {
+      idToken: 'firebase-id-token-that-is-long-enough',
+      fullName: 'Amina Example',
+      phoneNumber: '0788123456',
+    });
+
+    expect(dto.phoneNumber).toBe('+250788123456');
+    expect(validateSync(dto)).toHaveLength(0);
   });
 });

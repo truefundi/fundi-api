@@ -12,6 +12,7 @@ import { PermissionsService } from '../staff/permissions.service';
 import { isStaffRole, STAFF_ROLES } from '../staff/staff-roles';
 import { PrismaService } from '../database/prisma.service';
 import { FirebaseAccountDeletionService } from './firebase-account-deletion.service';
+import { FirebaseIdentityService } from '../auth/firebase-identity.service';
 import {
   JobStatus,
   Prisma,
@@ -53,6 +54,7 @@ export class UsersService {
     private readonly audit: AuditService,
     private readonly events: StaffAccessEventsService,
     private readonly firebaseAccountDeletion: FirebaseAccountDeletionService,
+    private readonly firebaseIdentity: FirebaseIdentityService,
   ) {}
 
   // Creates an account using admin-supplied role and status values.
@@ -259,6 +261,64 @@ export class UsersService {
       });
     } catch (error) {
       this.handleWriteError(error);
+    }
+  }
+
+  async linkGoogleAccount(userId: string, idToken: string) {
+    const identity = await this.firebaseIdentity.verifyIdToken(idToken);
+    if (!identity.email || identity.email_verified !== true) {
+      throw new BadRequestException(
+        'Use a Google account with a verified email address.',
+      );
+    }
+
+    const verifiedEmail = identity.email.toLowerCase();
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        const user = await tx.user.findUnique({
+          where: { id: userId },
+          select: { id: true, email: true, firebaseUid: true },
+        });
+        if (!user) throw new NotFoundException('User account not found.');
+
+        if (user.firebaseUid === identity.uid) return;
+        if (user.firebaseUid) {
+          throw new ConflictException(
+            'A different Google account is already linked to this Fundi account.',
+          );
+        }
+        if (user.email?.toLowerCase() !== verifiedEmail) {
+          throw new ConflictException(
+            'The verified Google email must match the email saved on your Fundi profile.',
+          );
+        }
+
+        const linkedUser = await tx.user.findUnique({
+          where: { firebaseUid: identity.uid },
+          select: { id: true },
+        });
+        if (linkedUser && linkedUser.id !== userId) {
+          throw new ConflictException(
+            'This Google account is already linked to a different Fundi account.',
+          );
+        }
+
+        await tx.user.update({
+          where: { id: userId },
+          data: { firebaseUid: identity.uid },
+        });
+      });
+      return { googleLinked: true, email: verifiedEmail };
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new ConflictException(
+          'This Google account is already linked to a different Fundi account.',
+        );
+      }
+      throw error;
     }
   }
 

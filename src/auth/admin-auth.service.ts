@@ -447,7 +447,12 @@ export class AdminAuthService {
         status: true,
       },
     });
-    if (user && isStaffRole(user.role) && user.status === 'ACTIVE') {
+    if (
+      user &&
+      isStaffRole(user.role) &&
+      user.status === 'ACTIVE' &&
+      user.phoneNumber
+    ) {
       const otp = await this.authService.issueOtpCode(
         user.id,
         'admin-password-reset',

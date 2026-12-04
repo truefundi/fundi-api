@@ -13,9 +13,9 @@ Admin routes require an admin session cookie or administrator bearer token.
 
 | Method | URL | Purpose |
 | --- | --- | --- |
-| GET | `/chat/rooms` | List the signed-in member's unarchived rooms |
+| GET | `/chat/rooms` | List the signed-in member's unarchived rooms, including unread counts and the first unread message ID |
 | GET | `/chat/rooms/{{chatRoomId}}` | Read room/job details |
-| GET | `/chat/rooms/{{chatRoomId}}/messages?limit=50` | List messages; older-page requests may include `beforeMessageId` |
+| GET | `/chat/rooms/{{chatRoomId}}/messages?limit=50` | List messages; page older messages with `beforeMessageId` or load forward from a message with `afterMessageId` |
 | POST | `/chat/rooms/{{chatRoomId}}/messages` | Send a text message |
 | POST | `/chat/rooms/{{chatRoomId}}/messages/media` | Send a voice note, image, document, or short video |
 | GET | `/chat/rooms/{{chatRoomId}}/messages/{{chatMessageId}}/media` | Download a message attachment |
@@ -74,6 +74,9 @@ endpoint rather than exposing storage URLs.
 
 This records a read receipt for messages up to the selected message. An
 administrator inspecting a conversation does not create member read receipts.
+The mobile app starts at the first unread message and marks the room's existing
+unread messages through the latest message as read when opened. Messages that
+arrive while the room is open are marked read as they become visible.
 
 ### Edit or delete a message
 

@@ -36,7 +36,7 @@ export class PaymentProvidersController {
     summary: 'Discover the current payment mode for MTN and Airtel',
   })
   listProviders() {
-    return this.providers.list();
+    return this.providers.listEnabled();
   }
 
   @Get('admin/payment-providers')
@@ -56,7 +56,7 @@ export class PaymentProvidersController {
     @Body() dto: UpdatePaymentProviderDto,
     @CurrentUser() user: AuthUser,
   ) {
-    return this.providers.update(params.provider, dto.apiEnabled, user.id);
+    return this.providers.update(params.provider, dto, user.id);
   }
 
   @Post('payments/initiate')

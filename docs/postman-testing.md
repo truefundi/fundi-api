@@ -871,11 +871,18 @@ create no job or offer.
 
 ### Request a job phone OTP
 
-**POST** `{{baseUrl}}/api/v1/jobs/phone-verification/request` — no body.
+**POST** `{{baseUrl}}/api/v1/jobs/phone-verification/request` — optional body:
 
-The customer must repeat this verification for every job request. In local
-development, read the code from the API terminal. Save `verificationId` from
-the response.
+```json
+{
+  "phoneNumber": "+250788123456"
+}
+```
+
+Verification is required before the account's first job request and is reused
+for future requests unless the phone number changes. In local development, the
+response includes `developmentOtp`; the mobile app displays this code on the
+verification screen. Save `verificationId` from the response.
 
 ### Verify the job phone OTP
 

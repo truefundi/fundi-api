@@ -45,7 +45,7 @@ export class TechnicianDocumentsController {
 
   // Uploads or replaces the profile picture (JPEG, PNG or WebP, up to 5 MiB).
   @Put('picture')
-  @Auth(UserRole.TECHNICIAN)
+  @Auth(UserRole.CUSTOMER, UserRole.TECHNICIAN)
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @UseInterceptors(FileInterceptor('file', UPLOAD_LIMITS))
   @ApiConsumes('multipart/form-data')
@@ -72,16 +72,16 @@ export class TechnicianDocumentsController {
     return this.technicians.getMyProfile(user.id);
   }
 
-  // Shows what is still missing before an administrator can approve the technician.
+  // Applicants can check their own requirements before and after role approval.
   @Get('verification-checklist')
-  @Auth(UserRole.TECHNICIAN)
+  @Auth(UserRole.CUSTOMER, UserRole.TECHNICIAN)
   getChecklist(@CurrentUser() user: AuthUser) {
     return this.documents.getChecklistForUser(user.id);
   }
 
   // Uploads a KYC document (JPEG, PNG, WebP or PDF, up to 5 MiB).
   @Post('documents')
-  @Auth(UserRole.TECHNICIAN)
+  @Auth(UserRole.CUSTOMER, UserRole.TECHNICIAN)
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @UseInterceptors(FileInterceptor('file', UPLOAD_LIMITS))
   @ApiConsumes('multipart/form-data')
@@ -126,7 +126,7 @@ export class TechnicianDocumentsController {
   }
 
   @Post('documents/:documentId/services')
-  @Auth(UserRole.TECHNICIAN)
+  @Auth(UserRole.CUSTOMER, UserRole.TECHNICIAN)
   reuseDocumentForService(
     @CurrentUser() user: AuthUser,
     @Param('documentId', ParseUUIDPipe) documentId: string,
@@ -137,7 +137,7 @@ export class TechnicianDocumentsController {
 
   // Replaces and resubmits a document that an administrator denied.
   @Patch('documents/:documentId')
-  @Auth(UserRole.TECHNICIAN)
+  @Auth(UserRole.CUSTOMER, UserRole.TECHNICIAN)
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @UseInterceptors(FileInterceptor('file', UPLOAD_LIMITS))
   @ApiConsumes('multipart/form-data')
@@ -163,16 +163,16 @@ export class TechnicianDocumentsController {
     return this.documents.updateDeniedDocument(user.id, documentId, dto, file);
   }
 
-  // Lists the technician's own documents and their review status.
+  // Lists the signed-in owner's documents and their review status.
   @Get('documents')
-  @Auth(UserRole.TECHNICIAN)
+  @Auth(UserRole.CUSTOMER, UserRole.TECHNICIAN)
   listDocuments(@CurrentUser() user: AuthUser) {
     return this.documents.listMine(user.id);
   }
 
-  // Downloads one of the technician's own documents.
+  // Downloads one of the signed-in owner's documents.
   @Get('documents/:documentId/download')
-  @Auth(UserRole.TECHNICIAN)
+  @Auth(UserRole.CUSTOMER, UserRole.TECHNICIAN)
   @Header('X-Content-Type-Options', 'nosniff')
   async downloadDocument(
     @CurrentUser() user: AuthUser,
@@ -185,7 +185,7 @@ export class TechnicianDocumentsController {
 
   // Deletes a document that is still SUBMITTED or was DENIED.
   @Delete('documents/:documentId')
-  @Auth(UserRole.TECHNICIAN)
+  @Auth(UserRole.CUSTOMER, UserRole.TECHNICIAN)
   deleteDocument(
     @CurrentUser() user: AuthUser,
     @Param('documentId', ParseUUIDPipe) documentId: string,

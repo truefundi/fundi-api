@@ -652,34 +652,32 @@ export class TechnicianDocumentsService {
         select: { userId: true },
       });
       if (tech && dto.status === DocumentStatus.ACCEPTED) {
-        await this.notifications
-          .create({
-            userId: tech.userId,
-            type: NotificationType.DOCUMENT_APPROVED,
-            title: 'Document approved',
-            body: 'One of your documents has been approved.',
-            data: {
-              documentId,
-              type: document.type,
-              dedupeKey: `doc-approved:${documentId}`,
-            },
-          })
-          .catch(() => undefined);
+        await this.notifications.create({
+          userId: tech.userId,
+          type: NotificationType.DOCUMENT_APPROVED,
+          title: 'Document approved',
+          body: 'One of your documents has been approved.',
+          data: {
+            documentId,
+            type: document.type,
+            title: document.title,
+            dedupeKey: `doc-approved:${documentId}`,
+          },
+        });
       } else if (tech && dto.status === DocumentStatus.DENIED) {
-        await this.notifications
-          .create({
-            userId: tech.userId,
-            type: NotificationType.DOCUMENT_REJECTED,
-            title: 'Document rejected',
-            body: 'One of your documents was rejected. Check your review note.',
-            data: {
-              documentId,
-              type: document.type,
-              reviewNote: note,
-              dedupeKey: `doc-rejected:${documentId}`,
-            },
-          })
-          .catch(() => undefined);
+        await this.notifications.create({
+          userId: tech.userId,
+          type: NotificationType.DOCUMENT_REJECTED,
+          title: 'Document rejected',
+          body: 'One of your documents was rejected. Check your review note.',
+          data: {
+            documentId,
+            type: document.type,
+            title: document.title,
+            reviewNote: note,
+            dedupeKey: `doc-rejected:${documentId}`,
+          },
+        });
       }
 
       return this.toResponse(updated, true);

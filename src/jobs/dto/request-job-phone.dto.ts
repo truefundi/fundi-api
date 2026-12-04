@@ -17,7 +17,7 @@ export class RequestJobPhoneDto {
     required: false,
     example: '+250788123456',
     description:
-      'Optional Rwandan mobile number to verify. If omitted, verifies the account phone number.',
+      'Optional Rwandan mobile number to verify. If omitted, verifies the account phone number; provide one if the account has no phone number yet. The code must be verified before job creation.',
   })
   @IsOptional()
   @Transform(({ value }) => normalizeRwandaPhoneNumber(value))

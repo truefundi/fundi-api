@@ -64,6 +64,27 @@ describe('GoogleAuthService', () => {
     expect(firebase.deleteUser).not.toHaveBeenCalled();
   });
 
+  it('registers a Google account without a phone number', async () => {
+    const { service, auth, firebase } = createService();
+
+    await expect(
+      service.register({
+        idToken: 'firebase-id-token',
+        fullName: 'Google User',
+      }),
+    ).resolves.toEqual({ accessToken: 'api-token' });
+    expect(auth.registerGoogleUser).toHaveBeenCalledWith(
+      {
+        firebaseUid: identity.uid,
+        email: identity.email,
+        fullName: 'Google User',
+        phoneNumber: null,
+      },
+      undefined,
+    );
+    expect(firebase.deleteUser).not.toHaveBeenCalled();
+  });
+
   it('deletes the Firebase identity when database registration fails', async () => {
     const { service, firebase, auth } = createService();
     const failure = new Error('database unavailable');

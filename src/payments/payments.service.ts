@@ -34,6 +34,10 @@ import { UpdateCompletedPaymentDto } from './dto/update-completed-payment.dto';
 import { PaymentQuoteDto } from './dto/payment-quote.dto';
 import { PaymentAvailabilityDto } from './dto/payment-availability.dto';
 import { CreatePaymentClaimDto } from './dto/create-payment-claim.dto';
+import {
+  CreatePaymentMethodDto,
+  UpdatePaymentMethodDto,
+} from './dto/payment-method.dto';
 import { ListPaymentClaimsDto } from './dto/list-payment-claims.dto';
 import { ReviewPaymentClaimDto } from './dto/review-payment-claim.dto';
 import { PaymentProvidersService } from './payment-providers.service';
@@ -186,6 +190,158 @@ export class PaymentsService {
     );
   }
 
+  async listEnabledPaymentMethods() {
+    return this.prisma.checkoutPaymentMethod.findMany({
+      where: { isEnabled: true },
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      select: {
+        code: true,
+        name: true,
+        paymentCode: true,
+        instructions: true,
+      },
+    });
+  }
+
+  async listPaymentMethodsForAdmin() {
+    return this.prisma.checkoutPaymentMethod.findMany({
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+    });
+  }
+
+  private assertPaymentMethodReady(
+    isEnabled: boolean,
+    paymentCode: string | null | undefined,
+    instructions: string | null | undefined,
+  ) {
+    if (isEnabled && !paymentCode?.trim() && !instructions?.trim()) {
+      throw new BadRequestException(
+        'Add a payment code or payment instructions before enabling this method.',
+      );
+    }
+  }
+
+  async createPaymentMethod(dto: CreatePaymentMethodDto, actorId: string) {
+    this.assertPaymentMethodReady(
+      dto.isEnabled ?? true,
+      dto.paymentCode,
+      dto.instructions,
+    );
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const method = await tx.checkoutPaymentMethod.create({
+          data: {
+            code: dto.code,
+            name: dto.name,
+            paymentCode: dto.paymentCode?.trim() || null,
+            instructions: dto.instructions?.trim() || null,
+            isEnabled: dto.isEnabled ?? true,
+            sortOrder: dto.sortOrder ?? 0,
+          },
+        });
+        await this.audit.log(
+          {
+            entityType: 'CheckoutPaymentMethod',
+            entityId: method.id,
+            action: 'CREATED',
+            actorId,
+            metadata: {
+              code: method.code,
+              name: method.name,
+              isEnabled: method.isEnabled,
+            },
+          },
+          tx,
+        );
+        return method;
+      });
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new ConflictException(
+          'A payment method with this code already exists.',
+        );
+      }
+      throw error;
+    }
+  }
+
+  async updatePaymentMethod(
+    id: string,
+    dto: UpdatePaymentMethodDto,
+    actorId: string,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const current = await tx.checkoutPaymentMethod.findUnique({
+        where: { id },
+      });
+      if (!current) throw new NotFoundException('Payment method not found.');
+
+      const isEnabled = dto.isEnabled ?? current.isEnabled;
+      const paymentCode =
+        dto.paymentCode !== undefined ? dto.paymentCode : current.paymentCode;
+      const instructions =
+        dto.instructions !== undefined
+          ? dto.instructions
+          : current.instructions;
+      this.assertPaymentMethodReady(isEnabled, paymentCode, instructions);
+
+      const method = await tx.checkoutPaymentMethod.update({
+        where: { id },
+        data: {
+          ...(dto.name !== undefined ? { name: dto.name } : {}),
+          ...(dto.paymentCode !== undefined
+            ? { paymentCode: dto.paymentCode?.trim() || null }
+            : {}),
+          ...(dto.instructions !== undefined
+            ? { instructions: dto.instructions?.trim() || null }
+            : {}),
+          ...(dto.isEnabled !== undefined ? { isEnabled: dto.isEnabled } : {}),
+          ...(dto.sortOrder !== undefined ? { sortOrder: dto.sortOrder } : {}),
+        },
+      });
+      await this.audit.log(
+        {
+          entityType: 'CheckoutPaymentMethod',
+          entityId: method.id,
+          action: 'UPDATED',
+          actorId,
+          metadata: {
+            code: method.code,
+            name: method.name,
+            isEnabled: method.isEnabled,
+          },
+        },
+        tx,
+      );
+      return method;
+    });
+  }
+
+  async deletePaymentMethod(id: string, actorId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const current = await tx.checkoutPaymentMethod.findUnique({
+        where: { id },
+      });
+      if (!current) throw new NotFoundException('Payment method not found.');
+
+      await tx.checkoutPaymentMethod.delete({ where: { id } });
+      await this.audit.log(
+        {
+          entityType: 'CheckoutPaymentMethod',
+          entityId: id,
+          action: 'DELETED',
+          actorId,
+          metadata: { code: current.code, name: current.name },
+        },
+        tx,
+      );
+      return { id, deleted: true };
+    });
+  }
+
   async paymentAvailability(
     customerId: string,
     dto: PaymentAvailabilityDto,
@@ -246,13 +402,26 @@ export class PaymentsService {
     return { validPayment, latestClaim };
   }
 
-  async submitPaymentClaim(customerId: string, dto: CreatePaymentClaimDto) {
+  async submitPaymentClaim(
+    customerId: string,
+    dto: CreatePaymentClaimDto,
+    actorId = customerId,
+  ) {
     if (
       dto.paymentMethod === 'CREDIT_CARD' &&
       /^\d{12,19}$/.test(dto.paymentNumber.replace(/[\s-]/g, ''))
     ) {
       throw new BadRequestException(
         'Do not submit a full card number. Use the payment provider transaction reference instead.',
+      );
+    }
+    const paymentMethod = await this.prisma.checkoutPaymentMethod.findFirst({
+      where: { code: dto.paymentMethod, isEnabled: true },
+      select: { id: true },
+    });
+    if (!paymentMethod) {
+      throw new BadRequestException(
+        'This payment method is not enabled. Refresh and choose an available method.',
       );
     }
     const requestType = dto.requestType ?? JobRequestType.NORMAL;
@@ -312,7 +481,7 @@ export class PaymentsService {
           entityType: 'PaymentClaim',
           entityId: claim.id,
           action: 'SUBMITTED',
-          actorId: customerId,
+          actorId,
           toStatus: PaymentClaimStatus.PENDING,
           metadata: {
             serviceCategoryId: category.id,

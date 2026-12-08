@@ -49,6 +49,48 @@ describe('GeocodingService', () => {
     );
   });
 
+  it('returns Photon suggestions and applies an optional map bias', async () => {
+    const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          features: [
+            {
+              geometry: { coordinates: [30.0606, -1.9536] },
+              properties: {
+                name: 'Kimihurura',
+                district: 'Gasabo',
+                city: 'Kigali',
+                country: 'Rwanda',
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+
+    await expect(
+      createService().suggest('Kimihurura', {
+        latitude: -1.95,
+        longitude: 30.06,
+      }),
+    ).resolves.toEqual([
+      {
+        query: 'Kimihurura',
+        displayName: 'Kimihurura, Gasabo, Kigali, Rwanda',
+        latitude: -1.9536,
+        longitude: 30.0606,
+      },
+    ]);
+
+    const [request] = fetch.mock.calls[0];
+    const params = new URL(String(request)).searchParams;
+    expect(params.get('q')).toBe('Kimihurura');
+    expect(params.get('lat')).toBe('-1.95');
+    expect(params.get('lon')).toBe('30.06');
+    expect(params.get('limit')).toBe('5');
+  });
+
   it('reports a clear error if the provider cannot find the requested place', async () => {
     jest
       .spyOn(globalThis, 'fetch')

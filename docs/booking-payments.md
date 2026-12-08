@@ -1,7 +1,8 @@
 # Booking Payments API
 
-These endpoints support manual payment claims verified by an administrator,
-development payment helpers, and saved booking payments. MTN/Airtel have
+These endpoints support configurable checkout methods, manual payment claims
+verified by an administrator, development payment helpers, and saved booking
+payments. MTN/Airtel have
 independent dashboard toggles: API mode currently simulates success in
 development/test; manual mode requires admin approval. See
 [mobile-money-payments.md](mobile-money-payments.md) for toggles, phone-number
@@ -21,6 +22,12 @@ Fundi-paid charges are not. A payment is valid for seven days unless an
 administrator extends its lifetime.
 
 ## Customer endpoints
+
+### `GET /api/v1/payments/methods`
+
+Returns enabled checkout methods, ordered by `sortOrder` and name. The method
+code is submitted with a payment claim; disabled or unknown methods are
+rejected.
 
 ### `GET /api/v1/payments/quote`
 
@@ -291,6 +298,21 @@ Pending and rejected claims have no booking payment and cannot advance the job
 flow.
 
 ## Administrator endpoints
+
+### Checkout payment methods
+
+| Method | URL | Operation |
+| --- | --- | --- |
+| `GET` | `/api/v1/admin/payment-methods` | List all methods |
+| `POST` | `/api/v1/admin/payment-methods` | Add a method |
+| `PATCH` | `/api/v1/admin/payment-methods/:methodId` | Update a method |
+| `DELETE` | `/api/v1/admin/payment-methods/:methodId` | Remove a method |
+
+Management requires `payments.manage`; listing requires `payments.view`.
+Each method has a unique uppercase `code`, name, optional `paymentCode` and
+instructions, enabled state, and sort order. A method cannot be enabled unless
+it has a payment code or instructions. Provider API/manual mode toggles remain
+separate settings for MTN and Airtel.
 
 ### Payment claim review
 

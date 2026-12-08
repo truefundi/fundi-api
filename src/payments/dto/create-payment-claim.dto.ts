@@ -5,12 +5,13 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   Max,
   MaxLength,
   Min,
   MinLength,
 } from 'class-validator';
-import { JobRequestType, PaymentClaimMethod } from '@prisma/client';
+import { JobRequestType } from '@prisma/client';
 
 export class CreatePaymentClaimDto {
   @IsUUID('4')
@@ -26,8 +27,12 @@ export class CreatePaymentClaimDto {
   @Max(2_000_000_000)
   amount!: number;
 
-  @IsEnum(PaymentClaimMethod)
-  paymentMethod!: PaymentClaimMethod;
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim().toUpperCase() : value,
+  )
+  @IsString()
+  @Matches(/^[A-Z0-9][A-Z0-9_]{1,39}$/)
+  paymentMethod!: string;
 
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()

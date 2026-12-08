@@ -8,7 +8,7 @@ import {
 import { BadRequestException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { AuthGuard } from '@nestjs/passport';
-import { PaymentClaimMethod, PaymentClaimStatus } from '@prisma/client';
+import { PaymentClaimStatus } from '@prisma/client';
 import * as request from 'supertest';
 import { HttpExceptionFilter } from '../common/filters/http-exception.filter';
 import { PaymentsController } from './payments.controller';
@@ -66,7 +66,7 @@ describe('Payment claim endpoints (HTTP)', () => {
       customerId,
       status: PaymentClaimStatus.PENDING,
       amount: 1250,
-      paymentMethod: PaymentClaimMethod.MTN,
+      paymentMethod: 'MTN',
       pricingDetails: { customerTotal: 1250 },
       bookingPayment: null,
     });
@@ -146,9 +146,39 @@ describe('Payment claim endpoints (HTTP)', () => {
       expect.objectContaining({
         serviceCategoryId: claimBody.serviceCategoryId,
         amount: 1250,
-        paymentMethod: PaymentClaimMethod.MTN,
+        paymentMethod: 'MTN',
         paymentNumber: '+250788123456',
       }),
+    );
+  });
+
+  it('allows admins to submit a payment claim for a selected customer', async () => {
+    await request(app.getHttpServer())
+      .post('/api/v1/admin/payment-claims')
+      .set(asCustomer())
+      .send({ ...claimBody, customerId })
+      .expect(403);
+    expect(claimsService.submitPaymentClaim).not.toHaveBeenCalled();
+
+    const { body } = await request(app.getHttpServer())
+      .post('/api/v1/admin/payment-claims')
+      .set(asAdmin())
+      .send({ ...claimBody, customerId })
+      .expect(201);
+
+    expect(body).toMatchObject({
+      id: claimId,
+      customerId,
+      status: 'PENDING',
+    });
+    expect(claimsService.submitPaymentClaim).toHaveBeenCalledWith(
+      customerId,
+      expect.objectContaining({
+        serviceCategoryId: claimBody.serviceCategoryId,
+        paymentMethod: 'MTN',
+        paymentNumber: '+250788123456',
+      }),
+      adminId,
     );
   });
 
@@ -179,6 +209,18 @@ describe('Payment claim endpoints (HTTP)', () => {
       expectedAmount: 1250,
       pricingDetails: { customerTotal: 1250 },
     });
+  });
+
+  it('accepts custom payment method codes and normalizes them', async () => {
+    await request(app.getHttpServer())
+      .post('/api/v1/payments/claims')
+      .set(asCustomer())
+      .send({ ...claimBody, paymentMethod: 'bank_transfer' })
+      .expect(201);
+    expect(claimsService.submitPaymentClaim).toHaveBeenCalledWith(
+      customerId,
+      expect.objectContaining({ paymentMethod: 'BANK_TRANSFER' }),
+    );
   });
 
   it('returns only the authenticated user’s claims', async () => {
@@ -231,6 +273,12 @@ describe('Payment claim endpoints (HTTP)', () => {
     await request(app.getHttpServer())
       .get('/api/v1/admin/payment-claims')
       .expect(401);
+
+    await request(app.getHttpServer())
+      .patch(`/api/v1/admin/payment-claims/${claimId}/review`)
+      .set(asAdmin())
+      .send({ status: 'REJECTED' })
+      .expect(400);
 
     await request(app.getHttpServer())
       .patch(`/api/v1/admin/payment-claims/${claimId}/review`)

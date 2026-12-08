@@ -40,12 +40,6 @@ enum ServiceChargePayer {
   FUNDI
 }
 
-enum PaymentClaimMethod {
-  MTN
-  AIRTEL
-  CREDIT_CARD
-}
-
 enum PaymentClaimStatus {
   PENDING
   APPROVED
@@ -74,6 +68,7 @@ model User {
   email                  String?                     @unique
   phoneNumber            String?                     @unique
   firebaseUid            String?                     @unique
+  googleSubject          String?                     @unique
   fullName               String
   role                   UserRole                    @default(CUSTOMER)
   status                 UserStatus                  @default(ACTIVE)
@@ -379,8 +374,8 @@ model Job {
   otherServiceName             String?
   description                  String
   locationAddress              String
-  latitude                     Float
-  longitude                    Float
+  latitude                     Float?
+  longitude                    Float?
   location                     Unsupported("geography")?
   offeredAmount                Int
   currency                     String                     @default("RWF")
@@ -528,7 +523,7 @@ model JobOffer {
   technicianId    String
   round           Int
   matchScore      Int
-  distanceMeters  Float
+  distanceMeters  Float?
   status          JobOfferStatus    @default(WAITING)
   offeredAt       DateTime?
   expiresAt       DateTime?
@@ -589,6 +584,21 @@ model PaymentProviderSetting {
   @@map("payment_provider_settings")
 }
 
+model CheckoutPaymentMethod {
+  id           String   @id @default(uuid())
+  code         String   @unique
+  name         String
+  paymentCode  String?
+  instructions String?
+  isEnabled    Boolean  @default(true)
+  sortOrder    Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([isEnabled, sortOrder])
+  @@map("checkout_payment_methods")
+}
+
 /// Collection status is independent of a booking payment's validity/job lifecycle.
 model PaymentTransaction {
   id                String                   @id @default(uuid())
@@ -623,7 +633,7 @@ model PaymentClaim {
   serviceCategoryId String
   requestType       JobRequestType     @default(NORMAL)
   amount            Int
-  paymentMethod     PaymentClaimMethod
+  paymentMethod     String
   paymentNumber     String
   pricingSnapshot   Json
   status            PaymentClaimStatus @default(PENDING)

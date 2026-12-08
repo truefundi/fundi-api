@@ -22,17 +22,26 @@ export class MatchingTechniciansDto {
   @MaxLength(80)
   otherServiceName?: string;
 
+  @IsOptional()
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 6 })
   @Min(-90)
   @Max(90)
-  latitude!: number;
+  latitude?: number;
 
+  @IsOptional()
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 6 })
   @Min(-180)
   @Max(180)
-  longitude!: number;
+  longitude?: number;
+
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MinLength(3)
+  @MaxLength(255)
+  locationAddress?: string;
 
   /**
    * Also list approved technicians who are offline. They can still be sent a

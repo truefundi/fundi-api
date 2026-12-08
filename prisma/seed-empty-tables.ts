@@ -122,6 +122,9 @@ async function seedBookingPayment() {
   const paidAt = new Date(now.getTime() - 60 * 60 * 1000);
   const amount = 5000;
   const phoneNumber = job.customer.phoneNumber;
+  if (!phoneNumber) {
+    throw new Error('Cannot seed a booking payment for a customer without a phone number.');
+  }
   const requestType = JobRequestType.NORMAL;
   const signature = createHmac('sha256', secret)
     .update([

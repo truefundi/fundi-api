@@ -23,7 +23,9 @@ describe('AuthService phone OTP flow', () => {
   };
 
   // Builds an isolated service with mocked database, SMS, JWT, and configuration.
-  const createService = () => {
+  const createService = (
+    { environment = 'development', smsMode = 'console' } = {},
+  ) => {
     const redisClient = {
       eval: jest.fn().mockResolvedValue(1),
       del: jest.fn().mockResolvedValue(1),
@@ -33,7 +35,11 @@ describe('AuthService phone OTP flow', () => {
       create: jest
         .fn()
         .mockImplementation(({ data }) =>
-          Promise.resolve({ ...activeUser, role: data.role }),
+          Promise.resolve({
+            ...activeUser,
+            phoneNumber: data.phoneNumber,
+            role: data.role,
+          }),
         ),
       update: jest.fn().mockResolvedValue({}),
     };
@@ -52,6 +58,10 @@ describe('AuthService phone OTP flow', () => {
     };
     const transaction = {
       $queryRaw: jest.fn().mockResolvedValue([]),
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      firebaseAccountDeletion: {
+        findUnique: jest.fn().mockResolvedValue(null),
+      },
       user,
       customerPhoneVerification,
       refreshToken,
@@ -68,6 +78,9 @@ describe('AuthService phone OTP flow', () => {
       ),
     };
     const sms = { sendOtp: jest.fn().mockResolvedValue(undefined) };
+    const email = {
+      sendPhoneVerificationOtp: jest.fn().mockResolvedValue(undefined),
+    };
     const jwt = {
       signAsync: jest
         .fn()
@@ -80,6 +93,8 @@ describe('AuthService phone OTP flow', () => {
           'jwt.accessSecret': 'unit-test-access-secret-key-32ch',
           'jwt.refreshSecret': 'unit-test-refresh-secret-key-32c',
           'jwt.tokenHashSecret': 'unit-test-token-hash-secret-32ch',
+          environment,
+          'sms.mode': smsMode,
         };
         return defaults[key] ?? fallback;
       }),
@@ -91,12 +106,52 @@ describe('AuthService phone OTP flow', () => {
         prisma as unknown as PrismaService,
         sms as unknown as SmsService,
         { getClient: () => redisClient } as unknown as RedisService,
+        email as never,
       ),
       prisma,
       sms,
+      email,
       redisClient,
+      transaction,
     };
   };
+
+  it('uses a non-returning raw execution for the Firebase registration lock', async () => {
+    const { service, transaction } = createService();
+    const firebaseUid = 'firebase-user-1';
+
+    await service.registerGoogleUser({
+      firebaseUid,
+      email: 'google@example.com',
+      fullName: 'Google User',
+      phoneNumber: '+250788123456',
+    });
+
+    expect(transaction.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(transaction.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('creates a Google customer session when no phone was provided', async () => {
+    const { service, prisma, transaction } = createService();
+
+    const result = await service.registerGoogleUser({
+      firebaseUid: 'firebase-without-phone',
+      email: 'google@example.com',
+      fullName: 'Google User',
+      phoneNumber: null,
+    });
+
+    expect(prisma.user.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          phoneNumber: null,
+          role: 'CUSTOMER',
+        }),
+      }),
+    );
+    expect(result.user.phoneNumber).toBeNull();
+    expect(transaction.refreshToken.create).toHaveBeenCalled();
+  });
 
   // Defaults new self-registered accounts to the customer role.
   it('registers customers without sending a registration OTP', async () => {
@@ -105,6 +160,7 @@ describe('AuthService phone OTP flow', () => {
       fullName: activeUser.fullName,
       phoneNumber: activeUser.phoneNumber,
     });
+
     expect(prisma.user.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ role: 'CUSTOMER' }),
@@ -131,8 +187,54 @@ describe('AuthService phone OTP flow', () => {
     );
   });
 
+  it('returns the OTP only for development console delivery', async () => {
+    const development = createService();
+    development.prisma.user.findUnique.mockResolvedValue(activeUser);
+
+    const response = await development.service.requestLoginOtp(
+      activeUser.phoneNumber,
+    );
+
+    expect(response.developmentOtp).toBe(
+      development.sms.sendOtp.mock.calls[0][1],
+    );
+
+    const production = createService({ environment: 'production' });
+    production.prisma.user.findUnique.mockResolvedValue(activeUser);
+
+    const productionResponse = await production.service.requestLoginOtp(
+      activeUser.phoneNumber,
+    );
+
+    expect(productionResponse).not.toHaveProperty('developmentOtp');
+  });
+
+  it('returns a replacement OTP only when console SMS is enabled in development', async () => {
+    const development = createService();
+    development.prisma.user.findUnique.mockResolvedValue(activeUser);
+
+    const response = await development.service.resendOtp(
+      activeUser.phoneNumber,
+    );
+
+    expect(response.developmentOtp).toBe(
+      development.sms.sendOtp.mock.calls[0][1],
+    );
+
+    const providerMode = createService({ smsMode: 'provider' });
+    providerMode.prisma.user.findUnique.mockResolvedValue(activeUser);
+
+    const providerResponse = await providerMode.service.resendOtp(
+      activeUser.phoneNumber,
+    );
+
+    expect(providerResponse).not.toHaveProperty('developmentOtp');
+  });
+
   it('creates and consumes a separate customer phone verification for a job', async () => {
-    const { service, prisma, sms, redisClient } = createService();
+    const { service, prisma, sms, redisClient } = createService({
+      environment: 'production',
+    });
     const verification = {
       id: 'verification-1',
       phoneNumber: activeUser.phoneNumber,
@@ -145,7 +247,7 @@ describe('AuthService phone OTP flow', () => {
     redisClient.eval.mockResolvedValue(1);
 
     const issued = await service.requestCustomerJobOtp(activeUser.id);
-    expect(issued.verificationId).toBe(verification.id);
+    expect(issued).toMatchObject({ verificationId: verification.id });
     expect(sms.sendOtp).toHaveBeenCalledWith(
       activeUser.phoneNumber,
       expect.any(String),
@@ -173,8 +275,85 @@ describe('AuthService phone OTP flow', () => {
     );
   });
 
+  it('requires a phone number when a Google account has none and starts job verification', async () => {
+    const { service, prisma } = createService();
+    prisma.user.findUnique.mockResolvedValue({
+      ...activeUser,
+      phoneNumber: null,
+      phoneVerifiedAt: null,
+    });
+
+    await expect(service.requestCustomerJobOtp(activeUser.id)).rejects.toThrow(
+      'Enter the phone number you want to verify before continuing.',
+    );
+    await expect(
+      service.customerJobPhoneStatus(activeUser.id),
+    ).resolves.toMatchObject({
+      phoneNumber: null,
+      verified: false,
+    });
+  });
+
+  it('sends job phone verification to the linked email instead of SMS', async () => {
+    const { service, prisma, sms, email } = createService({
+      environment: 'production',
+    });
+    prisma.customerPhoneVerification.create.mockResolvedValue({
+      id: 'verification-email',
+      phoneNumber: activeUser.phoneNumber,
+      expiresAt: new Date(Date.now() + 300_000),
+    });
+    prisma.user.findUnique
+      .mockResolvedValueOnce({
+        ...activeUser,
+        email: 'amina@example.com',
+      })
+      .mockResolvedValueOnce(null);
+
+    await expect(
+      service.requestCustomerJobOtp(activeUser.id),
+    ).resolves.toMatchObject({
+      verificationId: 'verification-email',
+      deliveryMethod: 'email',
+      emailAddress: 'a****@example.com',
+    });
+
+    expect(email.sendPhoneVerificationOtp).toHaveBeenCalledWith(
+      'amina@example.com',
+      expect.any(String),
+    );
+    expect(sms.sendOtp).not.toHaveBeenCalled();
+  });
+
+  it('returns a development code instead of emailing an account with an email', async () => {
+    const { service, prisma, sms, email } = createService();
+    prisma.customerPhoneVerification.create.mockResolvedValue({
+      id: 'verification-development',
+      phoneNumber: activeUser.phoneNumber,
+      expiresAt: new Date(Date.now() + 300_000),
+    });
+    prisma.user.findUnique
+      .mockResolvedValueOnce({
+        ...activeUser,
+        email: 'amina@example.com',
+      })
+      .mockResolvedValueOnce(null);
+
+    await expect(
+      service.requestCustomerJobOtp(activeUser.id),
+    ).resolves.toMatchObject({
+      verificationId: 'verification-development',
+      deliveryMethod: 'development',
+      developmentOtp: expect.stringMatching(/^\d{6}$/u),
+    });
+    expect(sms.sendOtp).not.toHaveBeenCalled();
+    expect(email.sendPhoneVerificationOtp).not.toHaveBeenCalled();
+  });
+
   it('sends a customer verification code to a requested replacement phone', async () => {
-    const { service, prisma, sms } = createService();
+    const { service, prisma, sms } = createService({
+      environment: 'production',
+    });
     prisma.user.findUnique
       .mockResolvedValueOnce(activeUser)
       .mockResolvedValueOnce(null);
@@ -274,7 +453,9 @@ describe('AuthService phone OTP flow', () => {
   });
 
   it('lets a technician verify a new number, which becomes their sign-in number', async () => {
-    const { service, prisma, sms, redisClient } = createService();
+    const { service, prisma, sms, redisClient } = createService({
+      environment: 'production',
+    });
     const technician = { ...activeUser, role: 'TECHNICIAN' };
     prisma.user.findUnique
       .mockResolvedValueOnce(technician)
@@ -359,14 +540,17 @@ describe('AuthService phone OTP flow', () => {
 
   // Administrators sign in with a password and an authenticator, never a texted
   // code, so the phone flow must not even start for their number.
-  it('rejects OTP requests for administrator accounts', async () => {
-    const { service, prisma, sms } = createService();
-    prisma.user.findUnique.mockResolvedValue({ ...activeUser, role: 'ADMIN' });
-    await expect(
-      service.requestLoginOtp(activeUser.phoneNumber),
-    ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(sms.sendOtp).not.toHaveBeenCalled();
-  });
+  it.each(['SUPER_ADMIN', 'ADMIN', 'ACCOUNTANT', 'SUPPORT'])(
+    'rejects OTP requests for %s accounts',
+    async (role) => {
+      const { service, prisma, sms } = createService();
+      prisma.user.findUnique.mockResolvedValue({ ...activeUser, role });
+      await expect(
+        service.requestLoginOtp(activeUser.phoneNumber),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(sms.sendOtp).not.toHaveBeenCalled();
+    },
+  );
 
   it('rejects OTP resends for administrator accounts', async () => {
     const { service, prisma, sms } = createService();
@@ -379,16 +563,19 @@ describe('AuthService phone OTP flow', () => {
 
   // Even a code already in flight must not be exchangeable for a bearer token that
   // admin routes would accept.
-  it('rejects OTP verification for administrator accounts', async () => {
-    const { service, prisma, redisClient } = createService();
-    prisma.user.findUnique.mockResolvedValue({ ...activeUser, role: 'ADMIN' });
-    redisClient.eval.mockResolvedValue(1);
-    await expect(
-      service.verifyOtp(activeUser.phoneNumber, '123456'),
-    ).rejects.toBeInstanceOf(ForbiddenException);
-    expect(prisma.refreshToken.create).not.toHaveBeenCalled();
-    expect(redisClient.eval).not.toHaveBeenCalled();
-  });
+  it.each(['SUPER_ADMIN', 'ADMIN', 'ACCOUNTANT', 'SUPPORT'])(
+    'rejects OTP verification for %s accounts',
+    async (role) => {
+      const { service, prisma, redisClient } = createService();
+      prisma.user.findUnique.mockResolvedValue({ ...activeUser, role });
+      redisClient.eval.mockResolvedValue(1);
+      await expect(
+        service.verifyOtp(activeUser.phoneNumber, '123456'),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+      expect(redisClient.eval).not.toHaveBeenCalled();
+    },
+  );
 
   // Enforces no more than three resend operations for a pending OTP.
   it('rejects a fourth OTP resend', async () => {

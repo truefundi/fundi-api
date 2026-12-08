@@ -2,7 +2,7 @@
 
 This guide covers customers and technicians, who can sign in with an SMS code, an optional account password or PIN, or a registered passkey and receive bearer tokens they hold themselves. Administrators sign in separately with an email address, a password, and an authenticator-app code; their session lives in `httpOnly` cookies instead of tokens. That flow is documented in [admin-authentication.md](admin-authentication.md). The two flows share no endpoints, public registration cannot create an administrator, and the phone endpoints below answer `403` for an `ADMIN` account so a texted code can never mint a token that admin routes would accept.
 
-Phone numbers are the login identifier. Public registration accepts `CUSTOMER` or `TECHNICIAN` (case-insensitive) and defaults to `CUSTOMER`; it cannot create an administrator. Names may contain Unicode letters, spaces, apostrophes, and hyphens, but not digits or other punctuation. New accounts default to `ACTIVE`. Customer registration is immediate and does not send an OTP. Technician registration sends an OTP, which must be verified before the technician can create or update a profile. Both roles use login OTPs after registration. Customers verify their account phone before their first job; after successful verification, later jobs do not require another OTP. See [Jobs API](jobs.md#verify-a-phone-number-for-a-job).
+Phone numbers are the login identifier for phone-based accounts. Public registration accepts `CUSTOMER` or `TECHNICIAN` (case-insensitive) and defaults to `CUSTOMER`; it cannot create an administrator. Names may contain Unicode letters, spaces, apostrophes, and hyphens, but not digits or other punctuation. New accounts default to `ACTIVE`. Customer registration is immediate and does not send an OTP. Technician registration sends an OTP, which must be verified before the technician can create or update a profile. Both roles use login OTPs after registration. Customers verify a phone before their first job; after successful verification, later jobs do not require another OTP. Google customers may register without a phone and browse the app, but must provide and verify one before creating a job or applying as a technician. See [Jobs API](jobs.md#verify-a-phone-number-for-a-job).
 
 Send `Content-Type: application/json` for requests with a body. OTP hashes and resend/verification counters are stored temporarily in Redis, where the OTP key expires automatically after five minutes; PostgreSQL stores user and refresh-token data, not OTPs. During development, `SMS_MODE=console` prints OTP codes in the backend terminal, not in the HTTP response. OTPs can be resent at most three times and are rejected after five incorrect attempts. The five-attempt limit is counted per account rather than per code, so requesting or resending a new OTP does not reset it. After five incorrect guesses the account is locked out of verification for fifteen minutes, and each further guess restarts that window; a successful verification clears the count.
 
@@ -95,6 +95,27 @@ Request:
 
 Success response (`200`): the same customer registration response as `/register`. A duplicate phone number returns `409`.
 
+## Google sign-in using Firebase Authentication
+
+The mobile app signs in with Google through Firebase Authentication and sends the resulting Firebase ID token to the API. The API verifies that token with Firebase Admin and stores the Firebase UID on the Fundi user, so future Google sign-ins resolve to that same database account. Google registration creates a customer account and requires a full name; a Rwandan phone number is optional. The Google email is saved when Firebase marks it verified. An account registered without a phone can browse the app, then provide and verify a number when creating a job or applying as a technician.
+
+`POST /api/v1/auth/google/register` accepts:
+
+```json
+{
+  "idToken": "firebase-id-token",
+  "fullName": "Prince Example"
+}
+```
+
+`POST /api/v1/auth/google/login` accepts `{"idToken":"firebase-id-token"}` and only signs in an identity already linked to a Fundi account. Both endpoints return the standard user, access-token, and refresh-token response.
+
+For an existing phone-registered account, first sign in normally, save the verified Google email on the Fundi profile, and then call `POST /api/v1/users/me/google-account` with the Fundi bearer token and `{"idToken":"firebase-id-token"}`. The API links the Firebase UID only when the token has a verified email matching the saved profile email. Afterward, Google login resolves to the existing Fundi account; it does not create another account. A Google UID already linked to a different Fundi account cannot be moved.
+
+Set `FIREBASE_SERVICE_ACCOUNT_BASE64` on the API to the base64-encoded JSON service-account key for the same Firebase project used by the app. Do not commit the service-account key or place it in the mobile application. If a Google registration transaction fails, the API attempts to delete the Firebase identity; if that cleanup is temporarily unavailable, it stores a retry entry. Deleting a linked Fundi account transactionally queues Firebase deletion and retries failures, so a temporary cross-service mismatch can occur while Firebase is unavailable.
+
+Firebase and PostgreSQL do not share an atomic transaction coordinator. Registration compensation and the persistent deletion retry queue provide recovery, but cannot guarantee simultaneous commits while either service is unreachable.
+
 ## `POST /api/v1/auth/login/password`
 
 Signs in a customer or verified technician who has configured an account password. OTP sign-in remains available as a fallback.
@@ -182,11 +203,14 @@ Success response (`200`):
 
 ```json
 {
-  "message": "OTP generated. It expires in 5 minutes."
+  "message": "OTP generated. It expires in 5 minutes.",
+  "developmentOtp": "123456"
 }
 ```
 
-Find the generated six-digit code in the API terminal during development.
+`developmentOtp` is included only when `NODE_ENV=development` and
+`SMS_MODE=console`. It is omitted in every other environment and SMS mode.
+The development code is also printed in the API terminal.
 
 ## `POST /api/v1/auth/resend-otp`
 
@@ -204,11 +228,14 @@ Success response (`200`, example after the first resend):
 
 ```json
 {
-  "message": "OTP resent. 2 resend(s) remain."
+  "message": "OTP resent. 2 resend(s) remain.",
+  "developmentOtp": "123456"
 }
 ```
 
-The replacement code is printed in the API terminal during development.
+The replacement code is returned as `developmentOtp` only when
+`NODE_ENV=development` and `SMS_MODE=console`; otherwise the field is omitted.
+The development code is also printed in the API terminal.
 
 ## `POST /api/v1/auth/verify-otp`
 

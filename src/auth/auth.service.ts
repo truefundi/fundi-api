@@ -3,6 +3,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   UnauthorizedException,
   BadRequestException,
   ForbiddenException,
@@ -31,10 +32,12 @@ import {
   getRequiredSecret,
 } from '../common/crypto/jwt-secrets';
 import { SmsService } from '../sms/sms.service';
+import { EmailService } from '../email/email.service';
 import { RedisService } from '../redis/redis.service';
 import { RegisterDto } from './dto/register.dto';
 import { PinRegisterDto } from './dto/pin-register.dto';
 import { Prisma, UserRole, type User } from '@prisma/client';
+import { isStaffRole } from '../staff/staff-roles';
 import {
   normalizeRwandaPhoneNumber,
   RWANDA_PHONE_NUMBER_PATTERN,
@@ -127,6 +130,7 @@ export class AuthService {
     private prisma: PrismaService,
     private smsService: SmsService,
     private redisService: RedisService,
+    @Optional() private readonly emailService?: EmailService,
   ) {
     this.otpTtlSeconds = this.configService.get<number>('otp.ttlSeconds', 300);
     this.passwordBcryptRounds = this.configService.get<number>(
@@ -169,11 +173,12 @@ export class AuthService {
         select: { id: true, fullName: true, phoneNumber: true, role: true },
       });
       if (user.role === UserRole.TECHNICIAN) {
-        await this.issueOtp(user.id, user.phoneNumber);
+        const developmentOtp = await this.issueOtp(user.id, input.phoneNumber);
         return {
           message:
             'OTP generated. Verify it to complete technician registration.',
           user,
+          ...(developmentOtp ? { developmentOtp } : {}),
         };
       }
       return { message: 'Customer account registered successfully.', user };
@@ -221,9 +226,10 @@ export class AuthService {
       );
     this.rejectAdminPhoneLogin(user.role);
     this.ensureActive(user.status);
-    await this.issueOtp(user.id, user.phoneNumber);
+    const developmentOtp = await this.issueOtp(user.id, phoneNumber);
     return {
       message: `OTP generated. It expires in ${this.otpLifetimeMinutes()} minutes.`,
+      ...(developmentOtp ? { developmentOtp } : {}),
     };
   }
 
@@ -255,9 +261,12 @@ export class AuthService {
         'The maximum of three OTP resends has been reached.',
       );
     }
-    await this.deliverOtp(user.id, user.phoneNumber, code);
+    await this.deliverOtp(user.id, phoneNumber, code);
     return {
       message: `OTP resent. ${this.maxOtpResends - resendCount} resend(s) remain.`,
+      ...(this.isDevelopmentConsoleSms()
+        ? { developmentOtp: code }
+        : {}),
     };
   }
 
@@ -469,7 +478,7 @@ export class AuthService {
       rpName,
       rpID: rpId,
       userID: Buffer.from(user.id),
-      userName: user.phoneNumber,
+      userName: user.phoneNumber ?? user.email ?? user.id,
       userDisplayName: user.fullName,
       attestationType: 'none',
       excludeCredentials: existingCredentials.map((credential) => ({
@@ -709,6 +718,77 @@ export class AuthService {
     return { message: 'Logged out successfully.' };
   }
 
+  async issueUserSession(userId: string, deviceId?: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) {
+      throw new NotFoundException('No account was found for this identity.');
+    }
+    this.rejectAdminPhoneLogin(user.role);
+    this.ensureActive(user.status);
+    this.ensureTechnicianPhoneVerified(user);
+    return this.createUserSession(user, deviceId);
+  }
+
+  async registerGoogleUser(
+    input: {
+      firebaseUid: string;
+      email: string | null;
+      fullName: string;
+      phoneNumber: string | null;
+    },
+    deviceId?: string,
+  ) {
+    const userId = randomUUID();
+    const normalizedDeviceId = this.normalizeDeviceId(deviceId);
+    const { sessionId, ...tokens } = await this.generateTokens(
+      userId,
+      input.phoneNumber,
+      UserRole.CUSTOMER,
+    );
+
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`
+        SELECT pg_advisory_xact_lock(hashtext(${input.firebaseUid}))`;
+      const pendingDeletion =
+        await tx.firebaseAccountDeletion.findUnique({
+          where: { firebaseUid: input.firebaseUid },
+          select: { id: true },
+        });
+      if (pendingDeletion) {
+        throw new ConflictException(
+          'Firebase account deletion is still being finalized. Try registering again shortly.',
+        );
+      }
+
+      const user = await tx.user.create({
+        data: {
+          id: userId,
+          firebaseUid: input.firebaseUid,
+          email: input.email,
+          fullName: input.fullName,
+          phoneNumber: input.phoneNumber,
+          role: UserRole.CUSTOMER,
+        },
+        select: {
+          id: true,
+          fullName: true,
+          phoneNumber: true,
+          role: true,
+        },
+      });
+      await tx.refreshToken.create({
+        data: {
+          token: this.hash(tokens.refreshToken),
+          sessionId,
+          userId,
+          deviceId: normalizedDeviceId,
+          expiresAt: this.refreshTokenExpiresAt(),
+        },
+      });
+      return { user, ...tokens };
+    });
+  }
+
   // Exchanges a valid refresh token for a fresh pair and rotates the stored session.
   async refreshTokens(refreshToken: string) {
     const currentHash = this.hash(refreshToken);
@@ -777,7 +857,11 @@ export class AuthService {
   }
 
   // Generates JWTs with the account identity and configured expiration periods.
-  async generateTokens(userId: string, phoneNumber: string, role: string) {
+  async generateTokens(
+    userId: string,
+    phoneNumber: string | null,
+    role: string,
+  ) {
     const sessionId = randomUUID();
     const payload = { sub: userId, phoneNumber, role, sid: sessionId };
 
@@ -825,9 +909,20 @@ export class AuthService {
   }
 
   // Stores OTP state in Redis with a one-minute TTL and dispatches the code.
-  private async issueOtp(userId: string, phoneNumber: string) {
+  private async issueOtp(
+    userId: string,
+    phoneNumber: string,
+  ): Promise<string | undefined> {
     const code = await this.issueOtpCode(userId);
     await this.deliverOtp(userId, phoneNumber, code);
+    return this.isDevelopmentConsoleSms() ? code : undefined;
+  }
+
+  private isDevelopmentConsoleSms(): boolean {
+    return (
+      this.configService.get<string>('environment') === 'development' &&
+      this.configService.get<string>('sms.mode') === 'console'
+    );
   }
 
   // Creates and stores a fresh code without delivering it, so a caller with its own
@@ -875,7 +970,12 @@ export class AuthService {
   async customerJobPhoneStatus(customerId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: customerId },
-      select: { phoneNumber: true, phoneVerifiedAt: true, role: true },
+      select: {
+        phoneNumber: true,
+        phoneVerifiedAt: true,
+        role: true,
+        email: true,
+      },
     });
     if (!user || user.role === UserRole.ADMIN) {
       throw new NotFoundException('Account not found.');
@@ -884,6 +984,7 @@ export class AuthService {
       phoneNumber: user.phoneNumber,
       verified: Boolean(user.phoneVerifiedAt),
       verifiedAt: user.phoneVerifiedAt,
+      emailAddress: user.email ? this.maskEmail(user.email) : null,
     };
   }
 
@@ -897,17 +998,23 @@ export class AuthService {
         id: true,
         phoneNumber: true,
         phoneVerifiedAt: true,
+        email: true,
         role: true,
         status: true,
       },
     });
-    if (!user || user.role === UserRole.ADMIN) {
+    if (!user || isStaffRole(user.role)) {
       throw new NotFoundException('Account not found.');
     }
     this.ensureActive(user.status);
     // Customers and technicians may verify a different number; once the code
     // is confirmed it becomes the account's sign-in number.
     const phoneNumber = requestedPhoneNumber?.trim() || user.phoneNumber;
+    if (!phoneNumber) {
+      throw new BadRequestException(
+        'Enter the phone number you want to verify before continuing.',
+      );
+    }
     if (user.phoneVerifiedAt && phoneNumber === user.phoneNumber) {
       return {
         verified: true,
@@ -932,21 +1039,59 @@ export class AuthService {
       },
     });
     const key = this.jobVerificationOtpKey(verification.id);
+    let developmentOtp: string | undefined;
+    let deliveryMethod: 'email' | 'sms' | 'development';
     try {
       const code = await this.issueOtpForKeys(key);
-      await this.deliverOtp(user.id, phoneNumber, code, key);
+      if (this.configService.get<string>('environment') === 'development') {
+        developmentOtp = code;
+        deliveryMethod = 'development';
+      } else if (user.email) {
+        if (!this.emailService) {
+          throw new ServiceUnavailableException(
+            'Email delivery is unavailable. Please try again later.',
+          );
+        }
+        await this.emailService.sendPhoneVerificationOtp(user.email, code);
+        deliveryMethod = 'email';
+      } else {
+        await this.deliverOtp(user.id, phoneNumber, code, key);
+        deliveryMethod = 'sms';
+      }
     } catch (error) {
-      await this.prisma.customerPhoneVerification.delete({
-        where: { id: verification.id },
-      });
+      const cleanup = await Promise.allSettled([
+        this.prisma.customerPhoneVerification.delete({
+          where: { id: verification.id },
+        }),
+        this.redisService.getClient().del(key),
+      ]);
+      for (const result of cleanup) {
+        if (result.status === 'rejected') {
+          this.logger.error(
+            `Could not clean up failed job phone verification ${verification.id}: ${this.errorMessage(result.reason)}`,
+          );
+        }
+      }
       throw error;
     }
     return {
       verificationId: verification.id,
       expiresAt: verification.expiresAt,
       phoneNumber,
+      deliveryMethod,
+      ...(deliveryMethod === 'email' && user.email
+        ? { emailAddress: this.maskEmail(user.email) }
+        : {}),
+      ...(developmentOtp ? { developmentOtp } : {}),
       message: `OTP sent. It expires in ${this.otpLifetimeMinutes()} minutes.`,
     };
+  }
+
+  private maskEmail(email: string): string {
+    const [local = '', domain = ''] = email.split('@');
+    if (!local || !domain) return email;
+    const visible = local.length > 1 ? local[0] : '';
+    return `${visible}${'*'.repeat(Math.max(2, local.length - visible.length))}@${domain}`;
   }
 
   async requestTechnicianRegistrationOtp(userId: string) {
@@ -958,9 +1103,15 @@ export class AuthService {
       throw new NotFoundException('Technician account not found.');
     }
     this.ensureActive(user.status);
-    await this.issueOtp(user.id, user.phoneNumber);
+    if (!user.phoneNumber) {
+      throw new ConflictException(
+        'Provide and verify a phone number before technician registration.',
+      );
+    }
+    const developmentOtp = await this.issueOtp(user.id, user.phoneNumber);
     return {
       message: `OTP generated. Verify it to activate your technician registration phone. It expires in ${this.otpLifetimeMinutes()} minutes.`,
+      ...(developmentOtp ? { developmentOtp } : {}),
     };
   }
 
@@ -1025,7 +1176,10 @@ export class AuthService {
         });
         // Payouts that went to the old number follow the person, so they never
         // reach whoever is given that number next.
-        if (user.phoneNumber !== verification.phoneNumber) {
+        if (
+          user.phoneNumber &&
+          user.phoneNumber !== verification.phoneNumber
+        ) {
           await tx.technicianProfile.updateMany({
             where: { userId: customerId, paymentNumber: user.phoneNumber },
             data: { paymentNumber: verification.phoneNumber },
@@ -1350,7 +1504,7 @@ export class AuthService {
   // account through the phone-OTP flow would mint a token that admin routes accept,
   // turning a texted code into full dashboard access.
   private rejectAdminPhoneLogin(role: string) {
-    if (role === UserRole.ADMIN) {
+    if (isStaffRole(role)) {
       throw new ForbiddenException(
         'Administrators must sign in through the admin portal.',
       );

@@ -26,6 +26,10 @@ export class ListChatMessagesDto {
   @IsOptional()
   @IsUUID()
   beforeMessageId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  afterMessageId?: string;
 }
 
 export class CreateChatTextMessageDto {

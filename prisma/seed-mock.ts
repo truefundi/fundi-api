@@ -61,11 +61,12 @@ async function main() {
   const technicians = [];
   for (let i = 0; i < 8; i++) {
     const cat = categories[i % categories.length];
+    const phoneNumber = `+25078900${String(1000 + i).padStart(4, '0')}`;
     const techUser = await prisma.user.create({
       data: {
         id: randomUUID(),
         email: `tech${i + 1}@fundi.rw`,
-        phoneNumber: `+25078900${String(1000 + i).padStart(4, '0')}`,
+        phoneNumber,
         fullName: `Technician ${i + 1}`,
         role: UserRole.TECHNICIAN,
         status: UserStatus.ACTIVE,
@@ -83,7 +84,7 @@ async function main() {
         baseLatitude: -1.9536 + (i * 0.01),
         baseLongitude: 30.0605 + (i * 0.01),
         paymentMethod: PaymentMethod.MOMO,
-        paymentNumber: techUser.phoneNumber,
+        paymentNumber: phoneNumber,
         verificationStatus: i < 6 ? VerificationStatus.APPROVED : VerificationStatus.PENDING,
         availabilityStatus: i < 5 ? TechnicianAvailability.ONLINE : TechnicianAvailability.OFFLINE,
       },

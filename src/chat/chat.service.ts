@@ -17,6 +17,8 @@ import {
 } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { AuditService } from '../audit/audit.service';
+import { PermissionsService } from '../staff/permissions.service';
+import { isStaffRole } from '../staff/staff-roles';
 import { PrismaService } from '../database/prisma.service';
 import { JobsService } from '../jobs/jobs.service';
 import { JobWorkStatusDto } from '../jobs/dto/job-action.dto';
@@ -37,6 +39,8 @@ const CHAT_ROOM_INCLUDE = {
       technicianId: true,
       status: true,
       cooperationStatus: true,
+      customerConfirmedAt: true,
+      technicianConfirmedAt: true,
       workStatus: true,
       workStatusReason: true,
       completionConfirmationDueAt: true,
@@ -93,6 +97,7 @@ export class ChatService {
     private readonly audit: AuditService,
     private readonly jobs: JobsService,
     private readonly realtime: ChatRealtimeService,
+    private readonly permissions: PermissionsService,
   ) {}
 
   async listForMember(userId: string) {
@@ -101,14 +106,60 @@ export class ChatService {
       include: { room: { include: CHAT_ROOM_INCLUDE } },
       orderBy: [{ room: { updatedAt: 'desc' } }, { roomId: 'asc' }],
     });
-    return memberships.map(({ room, ...membership }) =>
-      this.roomResponse(room, membership),
+    if (!memberships.length) return [];
+    const unreadSummaries = await this.prisma.$queryRaw<
+      {
+        roomId: string;
+        unreadCount: number;
+        firstUnreadMessageId: string | null;
+      }[]
+    >`
+      SELECT room_member."roomId",
+        COUNT(chat_message."id")::int AS "unreadCount",
+        (
+          ARRAY_AGG(
+            chat_message."id"
+            ORDER BY chat_message."createdAt", chat_message."id"
+          ) FILTER (WHERE chat_message."id" IS NOT NULL)
+        )[1] AS "firstUnreadMessageId"
+      FROM "chat_room_members" AS room_member
+      LEFT JOIN "chat_messages" AS chat_message
+        ON chat_message."roomId" = room_member."roomId"
+        AND chat_message."senderId" IS DISTINCT FROM ${userId}
+        AND chat_message."isTombstone" = false
+        AND chat_message."blockedAt" IS NULL
+        AND NOT EXISTS (
+          SELECT 1
+          FROM "chat_message_reads" AS receipt
+          WHERE receipt."messageId" = chat_message."id"
+            AND receipt."userId" = ${userId}
+        )
+      WHERE room_member."userId" = ${userId}
+        AND room_member."archivedAt" IS NULL
+        AND room_member."blockedAt" IS NULL
+      GROUP BY room_member."roomId"`;
+    const unreadByRoom = new Map<
+      string,
+      (typeof unreadSummaries)[number]
+    >(
+      unreadSummaries.map(
+        (summary): [string, (typeof unreadSummaries)[number]] => [
+          summary.roomId,
+          summary,
+        ],
+      ),
     );
+    return memberships.map(({ room, ...membership }) => ({
+      ...this.roomResponse(room, membership),
+      unreadCount: unreadByRoom.get(room.id)?.unreadCount ?? 0,
+      firstUnreadMessageId:
+        unreadByRoom.get(room.id)?.firstUnreadMessageId ?? null,
+    }));
   }
 
   async getForMember(userId: string, role: UserRole, roomId: string) {
     const room = await this.findRoom(roomId);
-    const member = this.assertCanRead(room, userId, role);
+    const member = await this.assertCanRead(room, userId, role);
     return this.roomResponse(room, member ?? undefined);
   }
 
@@ -130,31 +181,41 @@ export class ChatService {
     roomId: string,
     limit: number,
     beforeMessageId?: string,
+    afterMessageId?: string,
   ) {
+    if (beforeMessageId && afterMessageId) {
+      throw new BadRequestException(
+        'Use either beforeMessageId or afterMessageId, not both.',
+      );
+    }
     const room = await this.findRoom(roomId);
-    const member = this.assertCanRead(room, userId, role);
+    const member = await this.assertCanRead(room, userId, role);
     if (member?.archivedAt) throw new NotFoundException('Chat room not found.');
 
     let cursor: { id: string } | undefined;
-    if (beforeMessageId) {
-      const before = await this.prisma.chatMessage.findFirst({
-        where: { id: beforeMessageId, roomId },
+    const isAfterCursor = Boolean(afterMessageId);
+    const cursorMessageId = beforeMessageId ?? afterMessageId;
+    if (cursorMessageId) {
+      const target = await this.prisma.chatMessage.findFirst({
+        where: { id: cursorMessageId, roomId },
         select: { id: true },
       });
-      if (!before) throw new NotFoundException('Chat message not found.');
-      cursor = before;
+      if (!target) throw new NotFoundException('Chat message not found.');
+      cursor = target;
     }
     const messages = await this.prisma.chatMessage.findMany({
       where: { roomId },
       include: CHAT_MESSAGE_INCLUDE,
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      orderBy: isAfterCursor
+        ? [{ createdAt: 'asc' }, { id: 'asc' }]
+        : [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
-      ...(cursor ? { cursor, skip: 1 } : {}),
+      ...(cursor ? { cursor, skip: isAfterCursor ? 0 : 1 } : {}),
     });
     return {
       items: await Promise.all(
         messages.map((message) =>
-          this.messageResponse(message, userId, role === UserRole.ADMIN),
+          this.messageResponse(message, userId, isStaffRole(role)),
         ),
       ),
       nextCursor:
@@ -172,16 +233,15 @@ export class ChatService {
     const message = await this.prisma.$transaction(async (tx) => {
       await this.lockRoomJob(tx, roomId);
       const room = await this.findRoomWith(tx, roomId);
-      this.assertCanWrite(room, userId, role);
+      await this.assertCanWrite(room, userId, role);
       const created = await tx.chatMessage.create({
         data: {
           roomId,
           senderId: userId,
           senderRole: this.senderRole(role),
-          type:
-            role === UserRole.ADMIN
-              ? ChatMessageType.SYSTEM
-              : ChatMessageType.TEXT,
+          type: isStaffRole(role)
+            ? ChatMessageType.SYSTEM
+            : ChatMessageType.TEXT,
           text: body,
         },
         include: CHAT_MESSAGE_INCLUDE,
@@ -194,10 +254,9 @@ export class ChatService {
         {
           entityType: 'ChatMessage',
           entityId: created.id,
-          action:
-            role === UserRole.ADMIN
-              ? 'ADMIN_CHAT_MESSAGE_SENT'
-              : 'CHAT_MESSAGE_SENT',
+          action: isStaffRole(role)
+            ? 'ADMIN_CHAT_MESSAGE_SENT'
+            : 'CHAT_MESSAGE_SENT',
           actorId: userId,
           metadata: { roomId, messageType: created.type },
         },
@@ -208,7 +267,7 @@ export class ChatService {
     const response = await this.messageResponse(
       message,
       userId,
-      role === UserRole.ADMIN,
+      isStaffRole(role),
     );
     this.realtime.publish(roomId, 'chat:message:new', response);
     return response;
@@ -223,7 +282,7 @@ export class ChatService {
     durationSeconds?: number,
   ) {
     const room = await this.findRoom(roomId);
-    this.assertCanWrite(room, userId, role);
+    await this.assertCanWrite(room, userId, role);
     const validated = validateChatUpload(upload, type, durationSeconds);
     const objectKey = `chat/${roomId}/${randomUUID()}.${validated.extension}`;
     await this.storage.put(objectKey, upload.buffer, validated.mimeType);
@@ -232,7 +291,7 @@ export class ChatService {
       message = await this.prisma.$transaction(async (tx) => {
         await this.lockRoomJob(tx, roomId);
         const current = await this.findRoomWith(tx, roomId);
-        this.assertCanWrite(current, userId, role);
+        await this.assertCanWrite(current, userId, role);
         const created = await tx.chatMessage.create({
           data: {
             roomId,
@@ -281,7 +340,7 @@ export class ChatService {
     const response = await this.messageResponse(
       message,
       userId,
-      role === UserRole.ADMIN,
+      isStaffRole(role),
     );
     this.realtime.publish(roomId, 'chat:message:new', response);
     return response;
@@ -294,7 +353,7 @@ export class ChatService {
     messageId: string,
   ) {
     const room = await this.findRoom(roomId);
-    const member = this.assertCanRead(room, userId, role);
+    const member = await this.assertCanRead(room, userId, role);
     if (member?.archivedAt)
       throw new NotFoundException('Chat message not found.');
     const message = await this.prisma.chatMessage.findFirst({
@@ -303,7 +362,7 @@ export class ChatService {
     if (
       !message?.objectKey ||
       message.isTombstone ||
-      (message.blockedAt && role !== UserRole.ADMIN)
+      (message.blockedAt && !isStaffRole(role))
     ) {
       throw new NotFoundException('Chat attachment not found.');
     }
@@ -322,14 +381,14 @@ export class ChatService {
     roomId: string,
     messageId: string,
   ) {
-    if (role === UserRole.ADMIN) {
+    if (isStaffRole(role)) {
       throw new ForbiddenException(
         'Administrators cannot create member read receipts.',
       );
     }
     const marked = await this.prisma.$transaction(async (tx) => {
       const room = await this.findRoomWith(tx, roomId);
-      this.assertCanRead(room, userId, role);
+      await this.assertCanRead(room, userId, role);
       const target = await tx.chatMessage.findFirst({
         where: { id: messageId, roomId },
         select: { id: true, createdAt: true },
@@ -384,7 +443,7 @@ export class ChatService {
       if (!current) throw new NotFoundException('Chat message not found.');
       await this.lockRoomJob(tx, roomId);
       const room = await this.findRoomWith(tx, roomId);
-      this.assertCanWrite(room, userId, role);
+      await this.assertCanWrite(room, userId, role);
       if (
         current.senderId !== userId ||
         current.type !== ChatMessageType.TEXT ||
@@ -437,7 +496,7 @@ export class ChatService {
       if (!current) throw new NotFoundException('Chat message not found.');
       await this.lockRoomJob(tx, roomId);
       const room = await this.findRoomWith(tx, roomId);
-      this.assertCanWrite(room, userId, role);
+      await this.assertCanWrite(room, userId, role);
       if (current.senderId !== userId || current.isTombstone) {
         throw new ConflictException(
           'Only your visible messages can be deleted.',
@@ -698,11 +757,13 @@ export class ChatService {
 
   async confirmCooperation(userId: string, roomId: string) {
     const { room, member } = await this.getCurrentMember(userId, roomId);
-    return this.jobs.confirmCooperation(
+    const result = await this.jobs.confirmCooperation(
       userId,
       room.jobId,
       this.side(member.role),
     );
+    this.publishJobUpdated(roomId, room.jobId);
+    return result;
   }
 
   async denyPartnership(userId: string, roomId: string, reason: string) {
@@ -713,7 +774,7 @@ export class ChatService {
       this.side(member.role),
       { reason },
     );
-    this.realtime.publish(roomId, 'chat:job:updated', result);
+    this.publishJobUpdated(roomId, room.jobId);
     return result;
   }
 
@@ -723,7 +784,7 @@ export class ChatService {
       member.role === UserRole.CUSTOMER
         ? await this.jobs.cancelJob(userId, room.jobId, 'customer', { reason })
         : await this.jobs.dropJob(userId, room.jobId, { reason });
-    this.realtime.publish(roomId, 'chat:job:updated', result);
+    this.publishJobUpdated(roomId, room.jobId);
     return result;
   }
 
@@ -739,7 +800,7 @@ export class ChatService {
       this.side(member.role),
       dto,
     );
-    this.realtime.publish(roomId, 'chat:job:updated', result);
+    this.publishJobUpdated(roomId, room.jobId);
     return result;
   }
 
@@ -750,7 +811,7 @@ export class ChatService {
       room.jobId,
       this.side(member.role),
     );
-    this.realtime.publish(roomId, 'chat:job:updated', result);
+    this.publishJobUpdated(roomId, room.jobId);
     return result;
   }
 
@@ -761,7 +822,7 @@ export class ChatService {
       room.jobId,
       this.side(member.role),
     );
-    this.realtime.publish(roomId, 'chat:job:updated', result);
+    this.publishJobUpdated(roomId, room.jobId);
     return result;
   }
 
@@ -775,6 +836,10 @@ export class ChatService {
     return write
       ? this.assertCanWrite(room, userId, role)
       : this.assertCanRead(room, userId, role);
+  }
+
+  private publishJobUpdated(roomId: string, jobId: string) {
+    this.realtime.publish(roomId, 'chat:job:updated', { id: jobId });
   }
 
   private async getCurrentMember(userId: string, roomId: string) {
@@ -831,8 +896,15 @@ export class ChatService {
     return member;
   }
 
-  private assertCanRead(room: ChatRoomDetails, userId: string, role: UserRole) {
-    if (role === UserRole.ADMIN) return null;
+  private async assertCanRead(
+    room: ChatRoomDetails,
+    userId: string,
+    role: UserRole,
+  ) {
+    if (isStaffRole(role)) {
+      await this.permissions.require(userId, ['chat.view']);
+      return null;
+    }
     const member = this.assertMember(room, userId);
     if (member.blockedAt) {
       throw new ForbiddenException('You are blocked from this chat room.');
@@ -840,13 +912,16 @@ export class ChatService {
     return member;
   }
 
-  private assertCanWrite(
+  private async assertCanWrite(
     room: ChatRoomDetails,
     userId: string,
     role: UserRole,
   ) {
-    if (role === UserRole.ADMIN) return null;
-    const member = this.assertCanRead(room, userId, role);
+    if (isStaffRole(role)) {
+      await this.permissions.require(userId, ['chat.send']);
+      return null;
+    }
+    const member = await this.assertCanRead(room, userId, role);
     if (room.status !== ChatRoomStatus.ACTIVE) {
       throw new ConflictException('This chat room is disabled.');
     }
@@ -939,6 +1014,10 @@ export class ChatService {
         workStatusReason: room.job.workStatusReason,
         completionConfirmationDueAt: room.job.completionConfirmationDueAt,
         cooperationStatus: room.job.cooperationStatus,
+        cooperationConfirmations: {
+          customerConfirmedAt: room.job.customerConfirmedAt,
+          technicianConfirmedAt: room.job.technicianConfirmedAt,
+        },
         description: room.job.description,
         service: room.job.serviceCategory?.name ?? room.job.otherServiceName,
         customer: room.job.customer,
@@ -964,7 +1043,7 @@ export class ChatService {
   }
 
   private senderRole(role: UserRole): ChatSenderRole {
-    if (role === UserRole.ADMIN) return ChatSenderRole.ADMIN;
+    if (isStaffRole(role)) return ChatSenderRole.ADMIN;
     if (role === UserRole.TECHNICIAN) return ChatSenderRole.TECHNICIAN;
     return ChatSenderRole.CUSTOMER;
   }

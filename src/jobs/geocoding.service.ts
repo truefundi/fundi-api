@@ -12,6 +12,8 @@ export interface GeocodedLocation {
   longitude: number;
 }
 
+export interface LocationSuggestion extends GeocodedLocation {}
+
 @Injectable()
 export class GeocodingService {
   private lastRequestAt = 0;
@@ -26,6 +28,138 @@ export class GeocodingService {
       results.push(await this.geocode(location));
     }
     return results;
+  }
+
+  async suggest(
+    query: string,
+    bias?: { latitude: number; longitude: number },
+  ): Promise<LocationSuggestion[]> {
+    const endpoint = this.config.get<string>(
+      'geocoding.suggestionsEndpoint',
+      'https://photon.komoot.io/api/',
+    );
+    const userAgent = this.config.get<string>(
+      'geocoding.userAgent',
+      'FundiBackend/0.1.0',
+    );
+    let url: URL;
+    try {
+      url = new URL(endpoint);
+    } catch {
+      throw new ServiceUnavailableException(
+        'The location suggestion provider endpoint is not a valid URL.',
+      );
+    }
+    url.searchParams.set('q', query);
+    url.searchParams.set('limit', '5');
+    url.searchParams.set('lang', 'en');
+    if (bias) {
+      url.searchParams.set('lat', String(bias.latitude));
+      url.searchParams.set('lon', String(bias.longitude));
+    }
+
+    await this.waitForRateLimit();
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        headers: { 'User-Agent': userAgent },
+        signal: AbortSignal.timeout(5000),
+      });
+    } catch (error) {
+      throw new ServiceUnavailableException(
+        `Location suggestions failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (!response.ok) {
+      throw new BadGatewayException(
+        `The location suggestion provider returned HTTP ${response.status}.`,
+      );
+    }
+
+    let collection: unknown;
+    try {
+      collection = await response.json();
+    } catch {
+      throw new BadGatewayException(
+        'The location suggestion provider returned an invalid response.',
+      );
+    }
+    if (
+      typeof collection !== 'object' ||
+      collection === null ||
+      !('features' in collection) ||
+      !Array.isArray(collection.features)
+    ) {
+      throw new BadGatewayException(
+        'The location suggestion provider returned an invalid response.',
+      );
+    }
+
+    const suggestions: LocationSuggestion[] = [];
+    for (const feature of collection.features) {
+      if (
+        typeof feature !== 'object' ||
+        feature === null ||
+        !('geometry' in feature) ||
+        !('properties' in feature)
+      ) {
+        continue;
+      }
+      const { geometry, properties } = feature;
+      if (
+        typeof geometry !== 'object' ||
+        geometry === null ||
+        !('coordinates' in geometry) ||
+        !Array.isArray(geometry.coordinates) ||
+        typeof properties !== 'object' ||
+        properties === null
+      ) {
+        continue;
+      }
+      const [longitude, latitude] = geometry.coordinates;
+      if (
+        typeof latitude !== 'number' ||
+        typeof longitude !== 'number' ||
+        !Number.isFinite(latitude) ||
+        !Number.isFinite(longitude) ||
+        latitude < -90 ||
+        latitude > 90 ||
+        longitude < -180 ||
+        longitude > 180
+      ) {
+        continue;
+      }
+
+      const fields = properties as Record<string, unknown>;
+      const street =
+        typeof fields.street === 'string' ? fields.street : undefined;
+      const houseNumber =
+        typeof fields.housenumber === 'string'
+          ? fields.housenumber
+          : undefined;
+      const name = typeof fields.name === 'string' ? fields.name : undefined;
+      const displayName = [
+        name,
+        houseNumber && street ? `${houseNumber} ${street}` : street,
+        fields.district,
+        fields.city,
+        fields.county,
+        fields.state,
+        fields.country,
+      ]
+        .filter((part): part is string => typeof part === 'string' && !!part)
+        .filter((part, index, parts) => parts.indexOf(part) === index)
+        .join(', ');
+      if (!displayName) continue;
+
+      suggestions.push({
+        query,
+        displayName,
+        latitude,
+        longitude,
+      });
+    }
+    return suggestions;
   }
 
   private async geocode(query: string): Promise<GeocodedLocation> {

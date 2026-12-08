@@ -22,6 +22,7 @@ import {
 import { AuthGuard } from '@nestjs/passport';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
+import { GoogleAuthService } from './google-auth.service';
 import { UsersService } from '../users/users.service';
 import { RegisterDto } from './dto/register.dto';
 import { PhoneDto } from './dto/phone.dto';
@@ -37,6 +38,8 @@ import { ResetPasswordDto } from './dto/reset-password.dto';
 import { ChangePinDto, ResetPinDto } from './dto/pin-reset.dto';
 import { PasskeyAuthenticationDto } from './dto/passkey-authentication.dto';
 import { PasskeyRegistrationDto } from './dto/passkey-registration.dto';
+import { FirebaseTokenDto } from './dto/firebase-token.dto';
+import { GoogleRegisterDto } from './dto/google-register.dto';
 import {
   ApiBadRequest,
   ApiConflict,
@@ -55,6 +58,7 @@ export class AuthController {
   constructor(
     private authService: AuthService,
     private usersService: UsersService,
+    private googleAuthService: GoogleAuthService,
   ) {}
 
   // Customer registration is immediate; technician registration requires OTP verification.
@@ -87,6 +91,46 @@ export class AuthController {
   @ApiConflict('An account with this phone number already exists.')
   async registerWithPin(@Body() body: PinRegisterDto) {
     return this.authService.registerWithPin(body);
+  }
+
+  @Post('google/register')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Register or sign in a customer using a Firebase Google identity',
+    description:
+      'Verifies the Firebase ID token, links the Firebase UID to the new customer account, and returns Fundi API tokens. Phone number is optional at sign-up and must be verified before job creation or technician application. If database registration fails, the Firebase identity is deleted as compensation.',
+  })
+  @ApiValidationFailed()
+  @ApiConflict('An account with this phone number or email already exists.')
+  @ApiUnauthorized('The Firebase ID token is invalid or expired.')
+  @ApiServiceUnavailable(
+    'Firebase Google authentication is not configured on the server.',
+  )
+  async registerWithGoogle(
+    @Body() body: GoogleRegisterDto,
+    @Headers('x-device-id') deviceId?: string,
+  ) {
+    return this.googleAuthService.register(body, deviceId);
+  }
+
+  @Post('google/login')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Sign in using a Firebase Google identity already linked to Fundi',
+    description:
+      'Verifies the Firebase ID token and issues Fundi API tokens for the linked account. It never creates or deletes a Firebase identity.',
+  })
+  @ApiValidationFailed()
+  @ApiNotFound('No Fundi account is linked to this Google account.')
+  @ApiUnauthorized('The Firebase ID token is invalid or expired.')
+  @ApiServiceUnavailable(
+    'Firebase Google authentication is not configured on the server.',
+  )
+  async loginWithGoogle(
+    @Body() body: FirebaseTokenDto,
+    @Headers('x-device-id') deviceId?: string,
+  ) {
+    return this.googleAuthService.login(body.idToken, deviceId);
   }
 
   // Starts login only for an existing active account.

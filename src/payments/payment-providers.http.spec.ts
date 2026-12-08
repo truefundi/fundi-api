@@ -9,6 +9,7 @@ import { Test } from '@nestjs/testing';
 import * as request from 'supertest';
 import { PaymentProvidersController } from './payment-providers.controller';
 import { PaymentProvidersService } from './payment-providers.service';
+import { PermissionsService } from '../staff/permissions.service';
 import { MobilePaymentsService } from './mobile-payments.service';
 
 describe('Payment provider routes (HTTP)', () => {
@@ -18,6 +19,7 @@ describe('Payment provider routes (HTTP)', () => {
       { provider: 'MTN', mode: 'MANUAL' },
       { provider: 'AIRTEL', mode: 'MANUAL' },
     ]),
+    listEnabled: jest.fn().mockResolvedValue([]),
     update: jest
       .fn()
       .mockResolvedValue({ provider: 'MTN', apiEnabled: true, mode: 'API' }),
@@ -40,6 +42,10 @@ describe('Payment provider routes (HTTP)', () => {
     const module = await Test.createTestingModule({
       controllers: [PaymentProvidersController],
       providers: [
+        {
+          provide: PermissionsService,
+          useValue: { require: jest.fn().mockResolvedValue({}) },
+        },
         { provide: PaymentProvidersService, useValue: providers },
         { provide: MobilePaymentsService, useValue: payments },
       ],
@@ -95,7 +101,11 @@ describe('Payment provider routes (HTTP)', () => {
       .set(admin)
       .send({ apiEnabled: true })
       .expect(200);
-    expect(providers.update).toHaveBeenCalledWith('MTN', true, 'user-1');
+    expect(providers.update).toHaveBeenCalledWith(
+      'MTN',
+      { apiEnabled: true },
+      'user-1',
+    );
   });
 
   it('validates provider names and requires an actual boolean', async () => {
@@ -120,7 +130,11 @@ describe('Payment provider routes (HTTP)', () => {
       .set(admin)
       .send({ apiEnabled: false })
       .expect(200);
-    expect(providers.update).toHaveBeenCalledWith('AIRTEL', false, 'user-1');
+    expect(providers.update).toHaveBeenCalledWith(
+      'AIRTEL',
+      { apiEnabled: false },
+      'user-1',
+    );
   });
 
   it('requires authentication and normalizes phone numbers for customer/technician payments', async () => {

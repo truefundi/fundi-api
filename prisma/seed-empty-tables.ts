@@ -112,6 +112,10 @@ async function seedBookingPayment() {
     console.log('  Booking payments skipped: no eligible job/category pair exists.');
     return;
   }
+  if (!job.customer.phoneNumber) {
+    console.log('  Booking payments skipped: the selected customer has no phone number.');
+    return;
+  }
 
   const id = detId('empty-table-seed', 'booking-payment');
   const externalPaymentId = `mock_seed_${detId('external-payment')}`;

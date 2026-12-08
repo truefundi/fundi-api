@@ -11,6 +11,7 @@ import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import {
   Auth,
+  StaffAuth,
   AuthUser,
   CurrentUser,
 } from '../common/decorators/auth.decorator';
@@ -35,18 +36,18 @@ export class PaymentProvidersController {
     summary: 'Discover the current payment mode for MTN and Airtel',
   })
   listProviders() {
-    return this.providers.list();
+    return this.providers.listEnabled();
   }
 
   @Get('admin/payment-providers')
-  @Auth(UserRole.ADMIN)
+  @StaffAuth('payments.configure')
   @ApiOperation({ summary: 'Read independent mobile money provider toggles' })
   listAdminProviders() {
     return this.providers.list();
   }
 
   @Patch('admin/payment-providers/:provider')
-  @Auth(UserRole.ADMIN)
+  @StaffAuth('payments.configure')
   @ApiOperation({
     summary: 'Enable API mode or switch a provider to manual approval',
   })
@@ -55,7 +56,7 @@ export class PaymentProvidersController {
     @Body() dto: UpdatePaymentProviderDto,
     @CurrentUser() user: AuthUser,
   ) {
-    return this.providers.update(params.provider, dto.apiEnabled, user.id);
+    return this.providers.update(params.provider, dto, user.id);
   }
 
   @Post('payments/initiate')

@@ -114,6 +114,14 @@ export default () => {
       mode:
         process.env.SMS_MODE || (isDev ? 'console' : 'provider'),
     },
+    email: {
+      smtpHost: process.env.SMTP_HOST,
+      smtpPort: Number(process.env.SMTP_PORT) || 587,
+      smtpSecure: process.env.SMTP_SECURE === 'true',
+      smtpUser: process.env.SMTP_USER,
+      smtpPassword: process.env.SMTP_PASSWORD,
+      from: process.env.EMAIL_FROM,
+    },
     otp: {
       ttlSeconds: Number(process.env.OTP_TTL_SECONDS) || 300,
     },
@@ -125,6 +133,9 @@ export default () => {
         Number(process.env.AUTH_PASSWORD_LOCKOUT_SECONDS) || 900,
       passkeyChallengeTtlSeconds:
         Number(process.env.PASSKEY_CHALLENGE_TTL_SECONDS) || 300,
+    },
+    firebase: {
+      serviceAccountBase64: process.env.FIREBASE_SERVICE_ACCOUNT_BASE64,
     },
     webauthn: {
       rpId: process.env.WEBAUTHN_RP_ID || undefined,
@@ -197,6 +208,9 @@ export default () => {
       endpoint:
         process.env.GEOCODING_ENDPOINT ||
         'https://nominatim.openstreetmap.org/search',
+      suggestionsEndpoint:
+        process.env.GEOCODING_SUGGESTIONS_ENDPOINT ||
+        'https://photon.komoot.io/api/',
       userAgent: process.env.GEOCODING_USER_AGENT || 'FundiBackend/0.1.0',
     },
     cors: {

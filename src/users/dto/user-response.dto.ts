@@ -9,8 +9,8 @@ export class UserResponseDto {
   @ApiProperty({ example: 'prince@example.com', nullable: true })
   email!: string | null;
 
-  @ApiProperty({ example: '+250788123456' })
-  phoneNumber!: string;
+  @ApiProperty({ example: '+250788123456', nullable: true })
+  phoneNumber!: string | null;
 
   @ApiProperty({ example: 'Prince Example' })
   fullName!: string;

@@ -23,6 +23,7 @@ import {
 } from '../common/decorators/auth.decorator';
 import { JobWorkStatusDto } from '../jobs/dto/job-action.dto';
 import { ChatService } from './chat.service';
+import { RequirePermissions } from '../staff/permissions.guard';
 import { AdminChatBlockDto, ChatReasonDto } from './dto/chat-action.dto';
 import {
   CreateChatTextMessageDto,
@@ -65,6 +66,7 @@ export class ChatController {
       roomId,
       query.limit,
       query.beforeMessageId,
+      query.afterMessageId,
     );
   }
 
@@ -128,6 +130,7 @@ export class ChatController {
 
   @Get('rooms/:roomId/messages/:messageId/media')
   @Auth(UserRole.CUSTOMER, UserRole.TECHNICIAN, UserRole.ADMIN)
+  @RequirePermissions('chat.view')
   downloadMedia(
     @CurrentUser() user: AuthUser,
     @Param('roomId', ParseUUIDPipe) roomId: string,

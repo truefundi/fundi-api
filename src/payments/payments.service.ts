@@ -18,12 +18,21 @@ import {
 import { randomUUID } from 'crypto';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../database/prisma.service';
+import { paginationMeta, resolveAdminPaging } from '../common/pagination';
+import {
+  ADMIN_PAYMENT_LIST_SELECT,
+  adminPaymentWhere,
+  effectivePaymentStatus,
+  PaymentListAssignment,
+} from './admin-payment-list';
+import { ListAdminPaymentsQueryDto } from './dto/list-admin-payments-query.dto';
 import { CreateMockPaymentDto } from './dto/create-mock-payment.dto';
 import { ExtendPaymentDto } from './dto/extend-payment.dto';
 import { RecordProcessedPaymentDto } from './dto/record-processed-payment.dto';
 import { CreateCompletedPaymentDto } from './dto/create-completed-payment.dto';
 import { UpdateCompletedPaymentDto } from './dto/update-completed-payment.dto';
 import { PaymentQuoteDto } from './dto/payment-quote.dto';
+import { PaymentAvailabilityDto } from './dto/payment-availability.dto';
 import { CreatePaymentClaimDto } from './dto/create-payment-claim.dto';
 import { ListPaymentClaimsDto } from './dto/list-payment-claims.dto';
 import { ReviewPaymentClaimDto } from './dto/review-payment-claim.dto';
@@ -84,6 +93,11 @@ export class PaymentsService {
     const id = randomUUID();
     const externalPaymentId = `mock_${randomUUID()}`;
     const phoneNumber = dto.phoneNumber ?? user.phoneNumber;
+    if (!phoneNumber) {
+      throw new BadRequestException(
+        'Provide a phone number before creating a booking payment.',
+      );
+    }
     const paidAt = new Date();
     const validUntil = new Date(
       paidAt.getTime() + BOOKING_VALIDITY_SECONDS * 1000,
@@ -170,6 +184,66 @@ export class PaymentsService {
       category,
       dto.requestType ?? JobRequestType.NORMAL,
     );
+  }
+
+  async paymentAvailability(
+    customerId: string,
+    dto: PaymentAvailabilityDto,
+  ) {
+    const requestType = dto.requestType ?? JobRequestType.NORMAL;
+    const category = await this.getServiceForPricing(dto.serviceCategoryId);
+    const now = new Date();
+    const paymentWhere = {
+      customerId,
+      serviceCategoryId: category.id,
+      requestType,
+      jobId: null,
+    };
+
+    await this.prisma.bookingPayment.updateMany({
+      where: {
+        ...paymentWhere,
+        status: {
+          in: [BookingPaymentStatus.VALID, BookingPaymentStatus.RESUMED],
+        },
+        validUntil: { lte: now },
+      },
+      data: { status: BookingPaymentStatus.EXPIRED },
+    });
+
+    const [validPayment, latestClaim] = await Promise.all([
+      this.prisma.bookingPayment.findFirst({
+        where: {
+          ...paymentWhere,
+          status: {
+            in: [BookingPaymentStatus.VALID, BookingPaymentStatus.RESUMED],
+          },
+          validUntil: { gt: now },
+        },
+        select: {
+          id: true,
+          amount: true,
+          paidAt: true,
+          validUntil: true,
+          status: true,
+        },
+        orderBy: [{ paidAt: 'desc' }, { id: 'asc' }],
+      }),
+      this.prisma.paymentClaim.findFirst({
+        where: { customerId, serviceCategoryId: category.id, requestType },
+        select: {
+          id: true,
+          status: true,
+          paymentMethod: true,
+          reviewNote: true,
+          createdAt: true,
+          bookingPaymentId: true,
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+      }),
+    ]);
+
+    return { validPayment, latestClaim };
   }
 
   async submitPaymentClaim(customerId: string, dto: CreatePaymentClaimDto) {
@@ -351,7 +425,7 @@ export class PaymentsService {
           claim.customerId,
           claim.serviceCategoryId,
           claim.amount,
-          claim.customer.phoneNumber,
+          claim.paymentNumber,
           reviewedAt,
           claim.requestType,
           claim.pricingSnapshot,
@@ -364,7 +438,7 @@ export class PaymentsService {
             externalPaymentId,
             paymentKeyId: `claim:${paymentKey}`,
             signature,
-            phoneNumber: claim.customer.phoneNumber,
+            phoneNumber: claim.paymentNumber,
             amount: claim.amount,
             pricingSnapshot: claim.pricingSnapshot as Prisma.InputJsonValue,
             requestType: claim.requestType,
@@ -682,6 +756,117 @@ export class PaymentsService {
     }));
   }
 
+  async listPageForAdmin(query: ListAdminPaymentsQueryDto) {
+    const { page, limit, skip } = resolveAdminPaging(query);
+    const now = new Date();
+    const where = adminPaymentWhere(query, now);
+    const [total, rows] = await Promise.all([
+      this.prisma.bookingPayment.count({ where }),
+      this.prisma.bookingPayment.findMany({
+        where,
+        select: ADMIN_PAYMENT_LIST_SELECT,
+        orderBy: [
+          { [query.sortBy ?? 'paidAt']: query.sortOrder ?? 'desc' },
+          { id: 'asc' },
+        ],
+        skip,
+        take: limit,
+      }),
+    ]);
+    const jobIds = [
+      ...new Set(rows.flatMap((row) => (row.job ? [row.job.id] : []))),
+    ];
+    // Prisma's nested take on a to-many relation can fetch all children and trim
+    // in the engine. A lateral LIMIT bounds each indexed lookup in PostgreSQL.
+    const assignments = jobIds.length
+      ? await this.prisma.$queryRaw<PaymentListAssignment[]>`
+          SELECT history.*
+          FROM (VALUES ${Prisma.join(jobIds.map((id) => Prisma.sql`(${id})`))}) AS requested("jobId")
+          JOIN LATERAL (
+            SELECT "jobId", "technicianId", "technicianName", "acceptedAt", "endedAt", "endReason", "reason"
+            FROM "job_assignment_history"
+            WHERE "jobId" = requested."jobId"
+            ORDER BY "acceptedAt" DESC, "id" ASC
+            LIMIT 1
+          ) history ON TRUE`
+      : [];
+    const latestAssignment = new Map(
+      assignments.map(({ jobId, ...assignment }) => [jobId, assignment]),
+    );
+    return {
+      data: rows.map((payment) => ({
+        ...payment,
+        status: effectivePaymentStatus(payment, now),
+        currency: 'RWF',
+        job: payment.job
+          ? {
+              ...payment.job,
+              assignmentHistory: latestAssignment.has(payment.job.id)
+                ? [latestAssignment.get(payment.job.id)!]
+                : [],
+            }
+          : null,
+      })),
+      pagination: paginationMeta(page, limit, total),
+    };
+  }
+
+  async summaryForAdmin(query: ListAdminPaymentsQueryDto = {}) {
+    const now = new Date();
+    const where = adminPaymentWhere(query, now);
+    // Two bounded aggregates instead of transferring every payment to sum it.
+    const groupsQuery = this.prisma.bookingPayment.groupBy({
+      by: ['status'],
+      where,
+      _count: { _all: true },
+      _sum: { amount: true },
+    });
+    const overdueQuery = this.prisma.bookingPayment.groupBy({
+      by: ['status'],
+      where: {
+        AND: [
+          where,
+          {
+            status: {
+              in: [BookingPaymentStatus.VALID, BookingPaymentStatus.RESUMED],
+            },
+            validUntil: { lte: now },
+          },
+        ],
+      },
+      _count: { _all: true },
+      _sum: { amount: true },
+    });
+    const [groups, overdue] = await this.prisma.$transaction(
+      [groupsQuery, overdueQuery],
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
+    const byStatus = Object.values(BookingPaymentStatus).map((status) => {
+      const group = groups.find((row) => row.status === status);
+      const expired = overdue.find((row) => row.status === status);
+      return {
+        status,
+        count: (group?._count._all ?? 0) - (expired?._count._all ?? 0),
+        amount: (group?._sum.amount ?? 0) - (expired?._sum.amount ?? 0),
+      };
+    });
+    const expired = byStatus.find(
+      (row) => row.status === BookingPaymentStatus.EXPIRED,
+    )!;
+    for (const row of overdue) {
+      expired.count += row._count._all;
+      expired.amount += row._sum.amount ?? 0;
+    }
+    return {
+      total: byStatus.reduce((sum, row) => sum + row.count, 0),
+      amount: byStatus.reduce((sum, row) => sum + row.amount, 0),
+      currency: 'RWF',
+      byStatus,
+      generatedAt: now.toISOString(),
+    };
+  }
+
+  // Legacy array and persisted-expiry behavior for existing clients.
   async listAll() {
     const now = new Date();
     await this.prisma.bookingPayment.updateMany({

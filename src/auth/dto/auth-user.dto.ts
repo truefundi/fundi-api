@@ -9,8 +9,8 @@ export class AuthUserDto {
   @ApiProperty({ example: 'Prince Example' })
   fullName!: string;
 
-  @ApiProperty({ example: '+250788123456' })
-  phoneNumber!: string;
+  @ApiProperty({ example: '+250788123456', nullable: true })
+  phoneNumber!: string | null;
 
   @ApiProperty({ enum: Object.values(UserRole), example: 'CUSTOMER' })
   role!: UserRole;

@@ -122,6 +122,9 @@ export default () => {
       smtpPassword: process.env.SMTP_PASSWORD,
       from: process.env.EMAIL_FROM,
     },
+    google: {
+      webClientId: process.env.GOOGLE_WEB_CLIENT_ID,
+    },
     otp: {
       ttlSeconds: Number(process.env.OTP_TTL_SECONDS) || 300,
     },

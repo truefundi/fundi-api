@@ -1,0 +1,1 @@
+export const MAX_ACTIVE_JOBS_PER_INDIVIDUAL = 3;

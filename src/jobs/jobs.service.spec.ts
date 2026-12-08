@@ -135,6 +135,42 @@ describe('JobsService location matching', () => {
     expect(prisma.$queryRaw).not.toHaveBeenCalled();
   });
 
+  it('matches an address-only job against technician service areas', async () => {
+    const { service, prisma } = createService([
+      {
+        id: 'address-match-technician',
+        rejectionCount: 0,
+        cancellationCount: 0,
+        baseAddress: 'Kimironko, Gasabo, Kigali',
+        publicLocationLabel: 'Kimironko',
+      },
+    ]);
+    const findMatches = (
+      service as unknown as {
+        findMatches: (input: {
+          serviceCategoryId: string;
+          otherServiceName: null;
+          locationAddress: string;
+        }) => Promise<unknown[]>;
+      }
+    ).findMatches.bind(service);
+
+    await expect(
+      findMatches({
+        serviceCategoryId: categoryId,
+        otherServiceName: null,
+        locationAddress: 'Near Kimironko Market, Kigali',
+      }),
+    ).resolves.toEqual([
+      expect.objectContaining({
+        technicianId: 'address-match-technician',
+        matchScore: 100,
+        distanceMeters: null,
+      }),
+    ]);
+    expect(prisma.$queryRaw).not.toHaveBeenCalled();
+  });
+
   it('combines text and geospatial candidates when both location inputs are provided', async () => {
     const { service, prisma } = createService(
       [

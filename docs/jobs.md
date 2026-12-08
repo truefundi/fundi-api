@@ -51,6 +51,11 @@ role eligibility and switching are documented in
 See [Booking Payments API](booking-payments.md) for payment records, validity,
 and administrator extensions.
 
+Job responses include `bookingPayment.provider` when the fee was paid through
+an API transaction (`MTN` or `AIRTEL`) or an approved claim (`MTN`,
+`AIRTEL`, or `CREDIT_CARD`). It is `null` for older or otherwise unclassified
+payments.
+
 ## Job reference numbers
 
 Every job carries two identifiers:
@@ -88,6 +93,9 @@ fields side by side.
 | `POST`   | `/api/v1/jobs/mine/:jobId/confirm-cooperation`       | Customer confirms agreement with the assigned technician                      |
 | `PATCH`  | `/api/v1/jobs/mine/:jobId`                           | Edit an open, unassigned job                                                  |
 | `PATCH`  | `/api/v1/jobs/mine/:jobId/status`                    | Confirm a finished job (`COMPLETED` only)                                     |
+| `POST`   | `/api/v1/jobs/mine/:jobId/repair-quote/respond`       | Approve or decline the technician's persisted repair quote                    |
+| `POST`   | `/api/v1/jobs/mine/:jobId/additional-work/respond`    | Approve or decline a persisted additional-work proposal                       |
+| `POST`   | `/api/v1/jobs/mine/:jobId/settlement`                 | Record the repair settlement method and amount                                |
 | `POST`   | `/api/v1/jobs/mine/:jobId/cancel`                    | Cancel with a reason                                                          |
 | `POST`   | `/api/v1/jobs/mine/:jobId/pause`                     | Request a mutual pause                                                        |
 | `POST`   | `/api/v1/jobs/mine/:jobId/resume`                    | Request a mutual resume                                                       |
@@ -226,10 +234,18 @@ text matches. Results include `distanceMeters` where coordinates matched and
 `matchedLocations` for matching text. At least one of `locations` or a
 coordinate pair is required, and coordinates must be sent together.
 
+**POST** `/api/v1/jobs/location-suggestions` returns up to five place
+suggestions for location typeahead. Send a `query` of at least three
+characters; optional numeric `latitude` and `longitude` values bias results
+toward the selected map area and must be provided together. The endpoint uses
+Photon by default and is rate-limited.
+
 The geocoding endpoint and User-Agent are configurable using
-`GEOCODING_ENDPOINT` and `GEOCODING_USER_AGENT`. The default Nominatim service
-has a public usage policy and is rate-limited by this API process; configure an
-appropriate provider for production traffic. Both endpoints are previews only
+`GEOCODING_ENDPOINT`, `GEOCODING_SUGGESTIONS_ENDPOINT`, and
+`GEOCODING_USER_AGENT`. Named-location geocoding defaults to Nominatim and
+typeahead suggestions default to Photon; both providers have public usage
+policies and are rate-limited by this API process. Configure appropriate
+providers for production traffic. Matching endpoints are previews only
 and do not create a job request or send an offer.
 
 ### Create a job
@@ -428,6 +444,8 @@ another assigned job is still active.
 | `GET`    | `/api/v1/jobs/technician/mine/:jobId`                     | Read an assigned or previously assigned job            |
 | `POST`   | `/api/v1/jobs/technician/mine/:jobId/confirm-cooperation` | Technician confirms agreement with the job owner       |
 | `PATCH`  | `/api/v1/jobs/technician/mine/:jobId/status`              | Update the work status                                 |
+| `POST`   | `/api/v1/jobs/technician/mine/:jobId/repair-quote`       | Submit diagnosis and itemized repair quote             |
+| `POST`   | `/api/v1/jobs/technician/mine/:jobId/additional-work`    | Submit itemized additional work for customer approval  |
 | `POST`   | `/api/v1/jobs/technician/mine/:jobId/drop`                | Request cancellation with a reason                     |
 | `POST`   | `/api/v1/jobs/technician/mine/:jobId/pause`               | Request a mutual pause                                 |
 | `POST`   | `/api/v1/jobs/technician/mine/:jobId/resume`              | Request a mutual resume                                |

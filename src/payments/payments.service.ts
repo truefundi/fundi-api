@@ -32,6 +32,7 @@ import { RecordProcessedPaymentDto } from './dto/record-processed-payment.dto';
 import { CreateCompletedPaymentDto } from './dto/create-completed-payment.dto';
 import { UpdateCompletedPaymentDto } from './dto/update-completed-payment.dto';
 import { PaymentQuoteDto } from './dto/payment-quote.dto';
+import { PaymentAvailabilityDto } from './dto/payment-availability.dto';
 import { CreatePaymentClaimDto } from './dto/create-payment-claim.dto';
 import { ListPaymentClaimsDto } from './dto/list-payment-claims.dto';
 import { ReviewPaymentClaimDto } from './dto/review-payment-claim.dto';
@@ -92,6 +93,11 @@ export class PaymentsService {
     const id = randomUUID();
     const externalPaymentId = `mock_${randomUUID()}`;
     const phoneNumber = dto.phoneNumber ?? user.phoneNumber;
+    if (!phoneNumber) {
+      throw new BadRequestException(
+        'Provide a phone number before creating a booking payment.',
+      );
+    }
     const paidAt = new Date();
     const validUntil = new Date(
       paidAt.getTime() + BOOKING_VALIDITY_SECONDS * 1000,
@@ -178,6 +184,66 @@ export class PaymentsService {
       category,
       dto.requestType ?? JobRequestType.NORMAL,
     );
+  }
+
+  async paymentAvailability(
+    customerId: string,
+    dto: PaymentAvailabilityDto,
+  ) {
+    const requestType = dto.requestType ?? JobRequestType.NORMAL;
+    const category = await this.getServiceForPricing(dto.serviceCategoryId);
+    const now = new Date();
+    const paymentWhere = {
+      customerId,
+      serviceCategoryId: category.id,
+      requestType,
+      jobId: null,
+    };
+
+    await this.prisma.bookingPayment.updateMany({
+      where: {
+        ...paymentWhere,
+        status: {
+          in: [BookingPaymentStatus.VALID, BookingPaymentStatus.RESUMED],
+        },
+        validUntil: { lte: now },
+      },
+      data: { status: BookingPaymentStatus.EXPIRED },
+    });
+
+    const [validPayment, latestClaim] = await Promise.all([
+      this.prisma.bookingPayment.findFirst({
+        where: {
+          ...paymentWhere,
+          status: {
+            in: [BookingPaymentStatus.VALID, BookingPaymentStatus.RESUMED],
+          },
+          validUntil: { gt: now },
+        },
+        select: {
+          id: true,
+          amount: true,
+          paidAt: true,
+          validUntil: true,
+          status: true,
+        },
+        orderBy: [{ paidAt: 'desc' }, { id: 'asc' }],
+      }),
+      this.prisma.paymentClaim.findFirst({
+        where: { customerId, serviceCategoryId: category.id, requestType },
+        select: {
+          id: true,
+          status: true,
+          paymentMethod: true,
+          reviewNote: true,
+          createdAt: true,
+          bookingPaymentId: true,
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+      }),
+    ]);
+
+    return { validPayment, latestClaim };
   }
 
   async submitPaymentClaim(customerId: string, dto: CreatePaymentClaimDto) {
@@ -359,7 +425,7 @@ export class PaymentsService {
           claim.customerId,
           claim.serviceCategoryId,
           claim.amount,
-          claim.customer.phoneNumber,
+          claim.paymentNumber,
           reviewedAt,
           claim.requestType,
           claim.pricingSnapshot,
@@ -372,7 +438,7 @@ export class PaymentsService {
             externalPaymentId,
             paymentKeyId: `claim:${paymentKey}`,
             signature,
-            phoneNumber: claim.customer.phoneNumber,
+            phoneNumber: claim.paymentNumber,
             amount: claim.amount,
             pricingSnapshot: claim.pricingSnapshot as Prisma.InputJsonValue,
             requestType: claim.requestType,

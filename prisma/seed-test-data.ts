@@ -271,7 +271,7 @@ async function seedCustomers(): Promise<SeedCustomer[]> {
         createdAt: minutesAgo((i + 1) * 10),
       },
     });
-    customers.push({ id: user.id, fullName: user.fullName, phoneNumber: user.phoneNumber });
+    customers.push({ id: user.id, fullName: user.fullName, phoneNumber });
   }
   return customers;
 }

@@ -98,7 +98,7 @@ export class AuthController {
   @ApiOperation({
     summary: 'Register or sign in a customer using a Firebase Google identity',
     description:
-      'Verifies the Firebase ID token, links the Firebase UID to the new customer account, and returns Fundi API tokens. If database registration fails, the Firebase identity is deleted as compensation.',
+      'Verifies the Firebase ID token, links the Firebase UID to the new customer account, and returns Fundi API tokens. Phone number is optional at sign-up and must be verified before job creation or technician application. If database registration fails, the Firebase identity is deleted as compensation.',
   })
   @ApiValidationFailed()
   @ApiConflict('An account with this phone number or email already exists.')

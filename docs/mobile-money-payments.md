@@ -1,10 +1,11 @@
 # MTN / Airtel payment modes
 
 All routes use `/api/v1`. This backend supports separate MTN and Airtel dashboard
-toggles. Both default to **manual**. The API flow currently simulates immediate
-success in `NODE_ENV=development` or `test`; it never calls a payment provider or
-moves money. Real provider collection, callbacks, and reconciliation must be
-integrated before enabling production API payments.
+settings. Both methods start disabled and in **manual** mode. The API flow
+currently simulates immediate success in `NODE_ENV=development` or `test`; it
+never calls a payment provider or moves money. Real provider collection,
+callbacks, and reconciliation must be integrated before enabling production API
+payments.
 
 ## Setup
 
@@ -26,28 +27,47 @@ must use `credentials: 'include'`.
 
 | Method | Route | Purpose |
 | --- | --- | --- |
-| GET | `/admin/payment-providers` | Read both independent toggles |
-| PATCH | `/admin/payment-providers/MTN` | Change MTN mode |
-| PATCH | `/admin/payment-providers/AIRTEL` | Change Airtel mode |
+| GET | `/admin/payment-providers` | Read both provider settings |
+| PATCH | `/admin/payment-providers/MTN` | Configure MTN availability, mode, and manual instructions |
+| PATCH | `/admin/payment-providers/AIRTEL` | Configure Airtel availability, mode, and manual instructions |
 
-Enable a provider with `{ "apiEnabled": true }`; switch it to manual with
-`{ "apiEnabled": false }`. The boolean is required. Each change is audited.
-Enabling one provider does not enable the other.
+Send the required `apiEnabled` boolean and optionally `isEnabled`,
+`paymentCode`, and `instructions`. For manual mode, an enabled method must have
+a payment code or pay-to number. Each change is audited. Enabling one provider
+does not enable the other.
+
+```json
+{
+  "isEnabled": true,
+  "apiEnabled": false,
+  "paymentCode": "*182*8*1*merchant#",
+  "instructions": "Dial the code, enter the booking fee, and confirm the transfer."
+}
+```
+
+`isEnabled` controls customer visibility. `apiEnabled` selects API mode in
+development/test; otherwise the effective mode is manual. The admin settings
+page manages both providers.
 
 Example provider response:
 
 ```json
 {
   "provider": "MTN",
+  "isEnabled": true,
   "apiEnabled": true,
   "mode": "API",
   "apiAvailable": true,
   "executionMode": "SIMULATED",
+  "paymentCode": null,
+  "instructions": null,
   "updatedAt": "2026-11-24T12:00:00.000Z"
 }
 ```
 
-`apiEnabled` is the saved preference. **`mode` is the effective client flow.**
+The public `GET /payments/providers` endpoint returns enabled methods only;
+the admin endpoint returns both. `apiEnabled` is the saved preference.
+**`mode` is the effective client flow.**
 `apiAvailable` indicates whether this runtime supports API mode, not provider
 health or signing-key readiness. Outside development/test, enabling is rejected
 with `503`; even a saved enabled preference resolves to `mode: "MANUAL"`,
@@ -56,9 +76,9 @@ available in every environment.
 
 ## Client checkout
 
-First fetch public `GET /payments/providers`. It returns an array with MTN and
-Airtel in the format above. Refresh it when opening checkout and after a `409`
-mode conflict. Prices still come from `GET /payments/quote`.
+Fetch public `GET /payments/providers` when opening the payment screen. It
+returns enabled methods and their customer-facing manual payment code and
+instructions. Prices still come from `GET /payments/quote`.
 
 ### API mode (development simulation)
 
@@ -127,15 +147,26 @@ original key. Transaction status (`SUCCESS`) is independent of booking validity
 
 ### Manual mode
 
-Use the existing external-payment flow:
+The app first calls authenticated
+`GET /payments/availability?serviceCategoryId=<uuid>&requestType=NORMAL|SOS`.
+The API expires stale unused payments and returns an unused, unexpired payment
+only when both service and request type match. A valid payment can be passed
+directly as `paymentId` to create the job. The response also reports the
+customer's latest claim, allowing the client to wait on pending review rather
+than submit duplicate claims.
+
+If there is no reusable payment, show the configured pay-to code and
+instructions, then use the existing external-payment flow:
 
 1. Customer pays externally.
 2. Customer submits `POST /payments/claims` with the amount, service, request
-   type, `paymentMethod`, and `paymentNumber`.
+   type, `paymentMethod`, and the phone number used to make the payment in
+   `paymentNumber`.
 3. Claim remains `PENDING`, with **no booking payment**, until verified.
 4. Admin checks the transfer, then calls
    `PATCH /admin/payment-claims/:claimId/review` with `APPROVED` or `REJECTED`.
-5. Only approval creates the booking payment needed to submit the job.
+5. Only approval creates the booking payment needed to submit the job. The app
+   checks availability again and creates the job with the approved payment ID.
 
 New MTN/Airtel claims require that provider's effective mode to be `MANUAL`.
 New initiation requests require `API`. The server enforces both checks, including

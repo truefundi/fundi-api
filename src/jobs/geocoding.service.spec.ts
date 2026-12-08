@@ -85,4 +85,91 @@ describe('GeocodingService', () => {
       createService().geocodeMany(['Kigali']),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
+
+  it('returns ranked typeahead suggestions biased to the selected map area', async () => {
+    const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          type: 'FeatureCollection',
+          features: [
+            {
+              geometry: { type: 'Point', coordinates: [30.0606, -1.9536] },
+              properties: {
+                name: 'Kimihurura',
+                city: 'Kigali',
+                country: 'Rwanda',
+              },
+            },
+            {
+              geometry: { type: 'Point', coordinates: [30.07, -1.95] },
+              properties: {
+                name: 'Kimihurura Sector',
+                district: 'Gasabo',
+                country: 'Rwanda',
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+
+    await expect(
+      createService().suggest('Kimihurura', {
+        latitude: -1.95,
+        longitude: 30.06,
+      }),
+    ).resolves.toEqual([
+      {
+        query: 'Kimihurura',
+        displayName: 'Kimihurura, Kigali, Rwanda',
+        latitude: -1.9536,
+        longitude: 30.0606,
+      },
+      {
+        query: 'Kimihurura',
+        displayName: 'Kimihurura Sector, Gasabo, Rwanda',
+        latitude: -1.95,
+        longitude: 30.07,
+      },
+    ]);
+
+    const [request, options] = fetch.mock.calls[0];
+    const url = new URL(String(request));
+    expect(url.hostname).toBe('photon.komoot.io');
+    expect(url.searchParams.get('q')).toBe('Kimihurura');
+    expect(url.searchParams.get('limit')).toBe('5');
+    expect(url.searchParams.get('lat')).toBe('-1.95');
+    expect(url.searchParams.get('lon')).toBe('30.06');
+    expect(options).toEqual(
+      expect.objectContaining({
+        headers: { 'User-Agent': 'FundiBackend/0.1.0' },
+      }),
+    );
+  });
+
+  it('discards invalid suggestion coordinates and reports provider failures', async () => {
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          type: 'FeatureCollection',
+          features: [
+            {
+              geometry: { type: 'Point', coordinates: [250, 95] },
+              properties: { name: 'Invalid place' },
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    await expect(createService().suggest('Invalid place')).resolves.toEqual([]);
+
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response('unavailable', { status: 503 }));
+    await expect(createService().suggest('Kigali')).rejects.toBeInstanceOf(
+      BadGatewayException,
+    );
+  });
 });

@@ -66,6 +66,7 @@ export class ChatController {
       roomId,
       query.limit,
       query.beforeMessageId,
+      query.afterMessageId,
     );
   }
 

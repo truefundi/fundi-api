@@ -19,6 +19,7 @@ describe('Payment provider routes (HTTP)', () => {
       { provider: 'MTN', mode: 'MANUAL' },
       { provider: 'AIRTEL', mode: 'MANUAL' },
     ]),
+    listEnabled: jest.fn().mockResolvedValue([]),
     update: jest
       .fn()
       .mockResolvedValue({ provider: 'MTN', apiEnabled: true, mode: 'API' }),
@@ -100,7 +101,11 @@ describe('Payment provider routes (HTTP)', () => {
       .set(admin)
       .send({ apiEnabled: true })
       .expect(200);
-    expect(providers.update).toHaveBeenCalledWith('MTN', true, 'user-1');
+    expect(providers.update).toHaveBeenCalledWith(
+      'MTN',
+      { apiEnabled: true },
+      'user-1',
+    );
   });
 
   it('validates provider names and requires an actual boolean', async () => {
@@ -125,7 +130,11 @@ describe('Payment provider routes (HTTP)', () => {
       .set(admin)
       .send({ apiEnabled: false })
       .expect(200);
-    expect(providers.update).toHaveBeenCalledWith('AIRTEL', false, 'user-1');
+    expect(providers.update).toHaveBeenCalledWith(
+      'AIRTEL',
+      { apiEnabled: false },
+      'user-1',
+    );
   });
 
   it('requires authentication and normalizes phone numbers for customer/technician payments', async () => {

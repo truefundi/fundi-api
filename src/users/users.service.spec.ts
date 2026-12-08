@@ -140,6 +140,7 @@ describe('UsersService', () => {
     email: true,
     phoneNumber: true,
     fullName: true,
+    avatarUrl: true,
     role: true,
     status: true,
     createdAt: true,

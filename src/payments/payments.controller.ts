@@ -30,6 +30,11 @@ import { UpdateCompletedPaymentDto } from './dto/update-completed-payment.dto';
 import { PaymentQuoteDto } from './dto/payment-quote.dto';
 import { PaymentAvailabilityDto } from './dto/payment-availability.dto';
 import { CreatePaymentClaimDto } from './dto/create-payment-claim.dto';
+import { CreateAdminPaymentClaimDto } from './dto/create-admin-payment-claim.dto';
+import {
+  CreatePaymentMethodDto,
+  UpdatePaymentMethodDto,
+} from './dto/payment-method.dto';
 import { ListPaymentClaimsDto } from './dto/list-payment-claims.dto';
 import { ReviewPaymentClaimDto } from './dto/review-payment-claim.dto';
 import { PaymentsService } from './payments.service';
@@ -46,6 +51,45 @@ export class PaymentsController {
   @Get('payments/quote')
   quote(@Query() dto: PaymentQuoteDto) {
     return this.payments.quote(dto);
+  }
+
+  @Get('payments/methods')
+  listEnabledPaymentMethods() {
+    return this.payments.listEnabledPaymentMethods();
+  }
+
+  @Get('admin/payment-methods')
+  @StaffAuth('payments.view')
+  listPaymentMethodsForAdmin() {
+    return this.payments.listPaymentMethodsForAdmin();
+  }
+
+  @Post('admin/payment-methods')
+  @StaffAuth('payments.manage')
+  createPaymentMethod(
+    @Body() dto: CreatePaymentMethodDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.payments.createPaymentMethod(dto, user.id);
+  }
+
+  @Patch('admin/payment-methods/:methodId')
+  @StaffAuth('payments.manage')
+  updatePaymentMethod(
+    @Param('methodId', ParseUUIDPipe) methodId: string,
+    @Body() dto: UpdatePaymentMethodDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.payments.updatePaymentMethod(methodId, dto, user.id);
+  }
+
+  @Delete('admin/payment-methods/:methodId')
+  @StaffAuth('payments.manage')
+  deletePaymentMethod(
+    @Param('methodId', ParseUUIDPipe) methodId: string,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.payments.deletePaymentMethod(methodId, user.id);
   }
 
   @Get('payments/availability')
@@ -94,6 +138,16 @@ export class PaymentsController {
   @Auth(UserRole.CUSTOMER, UserRole.TECHNICIAN)
   listMyPaymentClaims(@CurrentUser() user: AuthUser) {
     return this.payments.listMyPaymentClaims(user.id);
+  }
+
+  @Post('admin/payment-claims')
+  @StaffAuth('payments.manage')
+  createAdminPaymentClaim(
+    @CurrentUser() user: AuthUser,
+    @Body() dto: CreateAdminPaymentClaimDto,
+  ) {
+    const { customerId, ...claimDto } = dto;
+    return this.payments.submitPaymentClaim(customerId, claimDto, user.id);
   }
 
   @Get('admin/payment-claims')

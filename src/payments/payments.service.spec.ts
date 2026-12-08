@@ -5,7 +5,6 @@ import {
 } from '@nestjs/common';
 import {
   JobRequestType,
-  PaymentClaimMethod,
   PaymentClaimStatus,
   ServiceChargePayer,
   ServiceChargeType,
@@ -16,6 +15,12 @@ import { AuditService } from '../audit/audit.service';
 import { PaymentsService } from './payments.service';
 import { PaymentProvidersService } from './payment-providers.service';
 import { PaymentEventsService } from './payment-events.service';
+
+const PaymentClaimMethod = {
+  MTN: 'MTN',
+  AIRTEL: 'AIRTEL',
+  CREDIT_CARD: 'CREDIT_CARD',
+} as const;
 
 describe('PaymentsService mock booking payments', () => {
   const fixedNow = new Date('2026-10-28T12:00:00.000Z');
@@ -78,6 +83,9 @@ describe('PaymentsService mock booking payments', () => {
     const claimFindFirst = jest.fn().mockResolvedValue(null);
     const paymentFindFirst = jest.fn().mockResolvedValue(null);
     const paymentExpireMany = jest.fn().mockResolvedValue({ count: 0 });
+    const paymentMethodFindFirst = jest
+      .fn()
+      .mockResolvedValue({ id: 'method-1' });
     const bookingPayments = {
       create: paymentCreate,
       findFirst: paymentFindFirst,
@@ -104,6 +112,9 @@ describe('PaymentsService mock booking payments', () => {
         findUniqueOrThrow: jest
           .fn()
           .mockResolvedValue({ phoneNumber }),
+      },
+      checkoutPaymentMethod: {
+        findFirst: paymentMethodFindFirst,
       },
       paymentClaim: tx.paymentClaim,
       $transaction: jest.fn((work: (client: typeof tx) => Promise<unknown>) =>

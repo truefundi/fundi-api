@@ -213,11 +213,14 @@ export class BroadcastsService {
     // BroadcastRole deliberately omits ADMIN; mapping keeps the Prisma types honest
     // instead of casting the array.
     const userRoles = roles.map((role) => UserRole[role]);
-    return this.prisma.user.findMany({
+    const users = await this.prisma.user.findMany({
       where: { role: { in: userRoles }, status: UserStatus.ACTIVE },
       select: { id: true, phoneNumber: true },
       orderBy: { createdAt: 'asc' },
     });
+    return users.filter(
+      (user): user is Recipient => user.phoneNumber !== null,
+    );
   }
 
   private async requireBroadcast(id: string): Promise<Broadcast> {

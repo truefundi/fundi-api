@@ -111,30 +111,36 @@ export class CreateJobDto {
   locationAddress!: string;
 
   @ApiProperty({
+    required: false,
     type: 'number',
     minimum: -90,
     maximum: 90,
-    description: 'Latitude of the job location. Used for dispatch distance.',
+    description:
+      'Optional latitude. When omitted, dispatch uses the entered address where possible.',
     example: -1.9441,
   })
+  @IsOptional()
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 6 })
   @Min(-90)
   @Max(90)
-  latitude!: number;
+  latitude?: number;
 
   @ApiProperty({
+    required: false,
     type: 'number',
     minimum: -180,
     maximum: 180,
-    description: 'Longitude of the job location. Used for dispatch distance.',
+    description:
+      'Optional longitude. Provide it together with latitude when coordinates are available.',
     example: 30.0619,
   })
+  @IsOptional()
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 6 })
   @Min(-180)
   @Max(180)
-  longitude!: number;
+  longitude?: number;
 
   @ApiProperty({
     type: 'integer',

@@ -1,0 +1,4 @@
+-- AlterTable
+ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "avatarUrl" TEXT;
+ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "avatarStorageKey" TEXT;
+ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "avatarMimeType" TEXT;

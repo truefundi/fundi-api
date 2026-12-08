@@ -4,7 +4,9 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { StorageService } from '../storage/storage.service';
 import { AuditService } from '../audit/audit.service';
 import { StaffAccountPolicyService } from '../staff/staff-account-policy.service';
 import { StaffAccessEventsService } from '../staff/staff-access-events.service';
@@ -39,11 +41,21 @@ const USER_RESPONSE_SELECT = {
   email: true,
   phoneNumber: true,
   fullName: true,
+  avatarUrl: true,
   role: true,
   status: true,
   createdAt: true,
   updatedAt: true,
 } satisfies Prisma.UserSelect;
+
+const ALLOWED_AVATAR_TYPES: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+};
+
+const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 
 @Injectable()
 export class UsersService {
@@ -55,6 +67,7 @@ export class UsersService {
     private readonly events: StaffAccessEventsService,
     private readonly firebaseAccountDeletion: FirebaseAccountDeletionService,
     private readonly firebaseIdentity: FirebaseIdentityService,
+    @Optional() private readonly storage?: StorageService,
   ) {}
 
   // Creates an account using admin-supplied role and status values.
@@ -530,6 +543,104 @@ export class UsersService {
       { phoneNumber: { contains: search } },
       { email: { contains: search, mode: 'insensitive' } },
     ];
+  }
+
+  async uploadAvatar(
+    userId: string,
+    file: { buffer: Buffer; mimetype: string; size: number } | undefined,
+  ) {
+    if (!file || !file.buffer?.length) {
+      throw new BadRequestException('Please choose an image to upload.');
+    }
+    if (file.size > MAX_AVATAR_BYTES) {
+      throw new BadRequestException('Profile photo must be 5 MB or smaller.');
+    }
+    const mime = (file.mimetype || '').toLowerCase();
+    const ext = ALLOWED_AVATAR_TYPES[mime];
+    if (!ext) {
+      throw new BadRequestException(
+        'Profile photo must be a JPEG, PNG, or WebP image.',
+      );
+    }
+    if (!this.storage) {
+      throw new BadRequestException('File storage is not configured.');
+    }
+
+    const existing = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, status: true, avatarStorageKey: true },
+    });
+    if (!existing) throw new NotFoundException('User not found.');
+    if (existing.status !== UserStatus.ACTIVE) {
+      throw new ForbiddenException('The account is no longer active.');
+    }
+
+    const key = `avatars/${userId}-${Date.now()}.${ext}`;
+    await this.storage.put(key, file.buffer, mime);
+    const avatarUrl = `/api/v1/users/${userId}/avatar?v=${Date.now()}`;
+
+    const updated = await this.prisma.user.update({
+      where: { id: userId },
+      data: {
+        avatarUrl,
+        avatarStorageKey: key,
+        avatarMimeType: mime,
+      },
+      select: USER_RESPONSE_SELECT,
+    });
+
+    if (existing.avatarStorageKey && existing.avatarStorageKey !== key) {
+      this.storage.delete(existing.avatarStorageKey).catch(() => undefined);
+    }
+
+    return updated;
+  }
+
+  async deleteAvatar(userId: string) {
+    const existing = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, status: true, avatarStorageKey: true },
+    });
+    if (!existing) throw new NotFoundException('User not found.');
+    if (existing.status !== UserStatus.ACTIVE) {
+      throw new ForbiddenException('The account is no longer active.');
+    }
+
+    const updated = await this.prisma.user.update({
+      where: { id: userId },
+      data: {
+        avatarUrl: null,
+        avatarStorageKey: null,
+        avatarMimeType: null,
+      },
+      select: USER_RESPONSE_SELECT,
+    });
+
+    if (existing.avatarStorageKey && this.storage) {
+      this.storage.delete(existing.avatarStorageKey).catch(() => undefined);
+    }
+
+    return updated;
+  }
+
+  async getAvatarFile(
+    userId: string,
+  ): Promise<{ buffer: Buffer; mimeType: string }> {
+    if (!this.storage) {
+      throw new NotFoundException('Avatar not found.');
+    }
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { avatarStorageKey: true, avatarMimeType: true },
+    });
+    if (!user?.avatarStorageKey) {
+      throw new NotFoundException('Avatar not found.');
+    }
+    const buffer = await this.storage.get(user.avatarStorageKey);
+    return {
+      buffer,
+      mimeType: user.avatarMimeType || 'image/jpeg',
+    };
   }
 
   // Converts database uniqueness violations into actionable API errors.

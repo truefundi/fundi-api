@@ -190,7 +190,7 @@ type AdminJobWithDetails = Prisma.JobGetPayload<{
 type MatchCandidate = {
   technicianId: string;
   matchScore: number;
-  distanceMeters: number;
+  distanceMeters: number | null;
   rejectionCount: number;
   cancellationCount: number;
 };
@@ -525,6 +525,7 @@ export class JobsService {
       otherServiceName: selection.otherServiceName,
       latitude: dto.latitude,
       longitude: dto.longitude,
+      locationAddress: dto.locationAddress,
     });
     const jobId = randomUUID();
     const storedKeys: string[] = [];
@@ -662,13 +663,18 @@ export class JobsService {
               : {}),
           },
         });
-        await tx.$executeRaw`
-          UPDATE "jobs"
-          SET "location" = ST_SetSRID(
-            ST_MakePoint(${dto.longitude}::double precision, ${dto.latitude}::double precision),
-            4326
-          )::geography
-          WHERE "id" = ${jobId}`;
+        if (
+          typeof dto.latitude === 'number' &&
+          typeof dto.longitude === 'number'
+        ) {
+          await tx.$executeRaw`
+            UPDATE "jobs"
+            SET "location" = ST_SetSRID(
+              ST_MakePoint(${dto.longitude}::double precision, ${dto.latitude}::double precision),
+              4326
+            )::geography
+            WHERE "id" = ${jobId}`;
+        }
         const attached = await tx.bookingPayment.updateMany({
           where: { id: payment.id, customerId, jobId: null },
           data: { jobId },
@@ -802,6 +808,7 @@ export class JobsService {
         ...selection,
         latitude: dto.latitude,
         longitude: dto.longitude,
+        locationAddress: dto.locationAddress,
       },
       dto.includeOffline === true,
       true,
@@ -847,7 +854,7 @@ export class JobsService {
       string,
       {
         matchScore: number;
-        distanceMeters: number;
+        distanceMeters: number | null;
         matchedLocations: string[];
       }
     >();
@@ -883,7 +890,8 @@ export class JobsService {
       .sort(
         (a, b) =>
           b.matchScore - a.matchScore ||
-          a.distanceMeters - b.distanceMeters ||
+          (a.distanceMeters ?? Number.POSITIVE_INFINITY) -
+            (b.distanceMeters ?? Number.POSITIVE_INFINITY) ||
           a.technicianId.localeCompare(b.technicianId),
       );
     const results = await this.toMatchingTechnicianResponses(candidates);
@@ -1001,7 +1009,8 @@ export class JobsService {
           candidate.matchScore > existing.matchScore ||
           (candidate.matchScore === existing.matchScore &&
             (existing.distanceMeters === null ||
-              candidate.distanceMeters < existing.distanceMeters))
+              (candidate.distanceMeters ?? Number.POSITIVE_INFINITY) <
+                existing.distanceMeters))
         ) {
           matchesByTechnician.set(candidate.technicianId, {
             matchScore: candidate.matchScore,
@@ -1146,6 +1155,7 @@ export class JobsService {
         otherServiceName: job.otherServiceName,
         latitude: job.latitude,
         longitude: job.longitude,
+        locationAddress: job.locationAddress,
       },
       true,
     );
@@ -1374,7 +1384,8 @@ export class JobsService {
       offerId: offer.id,
       jobId: offer.jobId,
       matchScore: offer.matchScore,
-      distanceMeters: Math.round(offer.distanceMeters),
+      distanceMeters:
+        offer.distanceMeters === null ? null : Math.round(offer.distanceMeters),
       expiresAt: offer.expiresAt!.toISOString(),
       service: offer.job.serviceCategory?.name ?? offer.job.otherServiceName,
       description: offer.job.description,
@@ -1701,6 +1712,7 @@ export class JobsService {
       otherServiceName: selection.otherServiceName,
       latitude,
       longitude,
+      locationAddress: dto.locationAddress ?? current.locationAddress,
     });
 
     await this.prisma.$transaction(async (tx) => {
@@ -1858,6 +1870,7 @@ export class JobsService {
       otherServiceName: job.otherServiceName,
       latitude: job.latitude,
       longitude: job.longitude,
+      locationAddress: job.locationAddress,
     });
     const asked = await this.prisma.jobOffer.findMany({
       where: { jobId },
@@ -2711,7 +2724,10 @@ export class JobsService {
         status: offer.status,
         round: offer.round,
         matchScore: offer.matchScore,
-        distanceMeters: Math.round(offer.distanceMeters),
+        distanceMeters:
+          offer.distanceMeters === null
+            ? null
+            : Math.round(offer.distanceMeters),
         offeredAt: offer.offeredAt,
         expiresAt: offer.expiresAt,
         respondedAt: offer.respondedAt,
@@ -3789,7 +3805,10 @@ export class JobsService {
         technicianName: offer.technician.user.fullName,
         round: offer.round,
         matchScore: offer.matchScore,
-        distanceMeters: Math.round(offer.distanceMeters),
+        distanceMeters:
+          offer.distanceMeters === null
+            ? null
+            : Math.round(offer.distanceMeters),
         status: offer.status,
         offeredAt: offer.offeredAt,
         expiresAt: offer.expiresAt,
@@ -4139,6 +4158,7 @@ export class JobsService {
         dispatchRound: true,
         latitude: true,
         longitude: true,
+        locationAddress: true,
       },
     });
     if (
@@ -4157,6 +4177,7 @@ export class JobsService {
       otherServiceName: job.otherServiceName,
       latitude: job.latitude,
       longitude: job.longitude,
+      locationAddress: job.locationAddress,
     });
     const offer = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "jobs" WHERE "id" = ${jobId} FOR UPDATE`;
@@ -4365,7 +4386,8 @@ export class JobsService {
       offerId: offer.id,
       jobId: offer.jobId,
       matchScore: offer.matchScore,
-      distanceMeters: Math.round(offer.distanceMeters),
+      distanceMeters:
+        offer.distanceMeters === null ? null : Math.round(offer.distanceMeters),
       expiresAt: offer.expiresAt!.toISOString(),
       service: offer.job.serviceCategory?.name ?? offer.job.otherServiceName,
       description: offer.job.description,
@@ -4382,12 +4404,33 @@ export class JobsService {
     input: {
       serviceCategoryId: string | null;
       otherServiceName: string | null;
-      latitude: number;
-      longitude: number;
+      latitude?: number | null;
+      longitude?: number | null;
+      locationAddress?: string;
     },
     includeOffline = false,
     includeBelowMinimumScore = false,
   ): Promise<MatchCandidate[]> {
+    const hasLatitude = typeof input.latitude === 'number';
+    const hasLongitude = typeof input.longitude === 'number';
+    if (hasLatitude !== hasLongitude) {
+      throw new BadRequestException(
+        'latitude and longitude must be provided together.',
+      );
+    }
+    if (!hasLatitude || !hasLongitude) {
+      return input.locationAddress
+        ? this.findMatchesByLocationText(
+            {
+              serviceCategoryId: input.serviceCategoryId,
+              locationAddress: input.locationAddress,
+            },
+            includeOffline,
+            includeBelowMinimumScore,
+          )
+        : [];
+    }
+
     const serviceName = this.normalizeService(input.otherServiceName ?? '');
     const technicians = await this.prisma.$queryRaw<
       Array<{
@@ -4475,9 +4518,100 @@ export class JobsService {
     return matches.sort(
       (a, b) =>
         b.matchScore - a.matchScore ||
-        a.distanceMeters - b.distanceMeters ||
+        (a.distanceMeters ?? Number.POSITIVE_INFINITY) -
+          (b.distanceMeters ?? Number.POSITIVE_INFINITY) ||
         a.technicianId.localeCompare(b.technicianId),
     );
+  }
+
+  private async findMatchesByLocationText(
+    input: {
+      serviceCategoryId: string | null;
+      locationAddress: string;
+    },
+    includeOffline: boolean,
+    includeBelowMinimumScore: boolean,
+  ): Promise<MatchCandidate[]> {
+    if (!input.serviceCategoryId) return [];
+    const locationTerms = [
+      ...new Set([
+        input.locationAddress.trim(),
+        ...input.locationAddress
+          .split(/[,\n]/u)
+          .map((term) => term.trim()),
+        ...input.locationAddress
+          .split(/[\s,.\n]+/u)
+          .filter(
+            (term) =>
+              term.length >= 4 &&
+              ![
+                'near',
+                'close',
+                'around',
+                'behind',
+                'opposite',
+                'beside',
+                'next',
+              ].includes(term.toLowerCase()),
+          ),
+      ]),
+    ].filter((term) => term.length >= 3);
+    if (!locationTerms.length) return [];
+
+    const technicians = await this.prisma.technicianProfile.findMany({
+      where: {
+        verificationStatus: VerificationStatus.APPROVED,
+        ...(includeOffline
+          ? {}
+          : { availabilityStatus: TechnicianAvailability.ONLINE }),
+        user: {
+          is: { status: UserStatus.ACTIVE, role: UserRole.TECHNICIAN },
+        },
+        categories: {
+          some: {
+            categoryId: input.serviceCategoryId,
+            status: VerificationStatus.APPROVED,
+          },
+        },
+        OR: locationTerms.flatMap((location) => [
+          { baseAddress: { contains: location, mode: 'insensitive' } },
+          {
+            publicLocationLabel: {
+              contains: location,
+              mode: 'insensitive',
+            },
+          },
+        ]),
+      },
+      select: {
+        id: true,
+        rejectionCount: true,
+        cancellationCount: true,
+      },
+    });
+
+    return technicians
+      .map((technician) => ({
+        technicianId: technician.id,
+        matchScore: JobsService.adjustMatchScore(
+          100,
+          technician.rejectionCount,
+          technician.cancellationCount,
+        ),
+        distanceMeters: null,
+        rejectionCount: technician.rejectionCount,
+        cancellationCount: technician.cancellationCount,
+      }))
+      .filter(
+        (match) =>
+          includeBelowMinimumScore ||
+          match.matchScore >= JOB_MINIMUM_MATCH_SCORE,
+      )
+      .sort(
+        (a, b) =>
+          b.matchScore - a.matchScore ||
+          a.technicianId.localeCompare(b.technicianId),
+      );
   }
 
   private async resolveServiceSelection(
@@ -4642,7 +4776,8 @@ export class JobsService {
             .catch(() => null)
         : null,
       matchAccuracy: offer.matchScore,
-      distanceMeters: Math.round(offer.distanceMeters),
+      distanceMeters:
+        offer.distanceMeters === null ? null : Math.round(offer.distanceMeters),
       expiresAt: offer.expiresAt,
       respondedAt: offer.respondedAt,
     });

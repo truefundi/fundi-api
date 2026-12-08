@@ -10,6 +10,8 @@ import {
   HttpCode,
   HttpStatus,
   Headers,
+  Optional,
+  ServiceUnavailableException,
   UseGuards,
   Req,
 } from '@nestjs/common';
@@ -23,6 +25,7 @@ import { AuthGuard } from '@nestjs/passport';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
 import { GoogleAuthService } from './google-auth.service';
+import { AppleAuthService } from './apple-auth.service';
 import { UsersService } from '../users/users.service';
 import { RegisterDto } from './dto/register.dto';
 import { PhoneDto } from './dto/phone.dto';
@@ -59,6 +62,7 @@ export class AuthController {
     private authService: AuthService,
     private usersService: UsersService,
     private googleAuthService: GoogleAuthService,
+    @Optional() private appleAuthService?: AppleAuthService,
   ) {}
 
   // Customer registration is immediate; technician registration requires OTP verification.
@@ -131,6 +135,36 @@ export class AuthController {
     @Headers('x-device-id') deviceId?: string,
   ) {
     return this.googleAuthService.login(body.idToken, deviceId);
+  }
+
+  @Post('apple/register')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Register or sign in a customer using Sign in with Apple',
+  })
+  async registerWithApple(
+    @Body() body: GoogleRegisterDto,
+    @Headers('x-device-id') deviceId?: string,
+  ) {
+    if (!this.appleAuthService) {
+      throw new ServiceUnavailableException('Apple sign-in is not configured.');
+    }
+    return this.appleAuthService.register(body, deviceId);
+  }
+
+  @Post('apple/login')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Sign in using an Apple ID linked to TapFundi',
+  })
+  async loginWithApple(
+    @Body() body: FirebaseTokenDto,
+    @Headers('x-device-id') deviceId?: string,
+  ) {
+    if (!this.appleAuthService) {
+      throw new ServiceUnavailableException('Apple sign-in is not configured.');
+    }
+    return this.appleAuthService.login(body.idToken, deviceId);
   }
 
   // Starts login only for an existing active account.

@@ -10,8 +10,13 @@ import {
   Post,
   Query,
   Req,
+  Res,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
 import {
   ApiTags,
   ApiOperation,
@@ -86,6 +91,48 @@ export class UsersController {
     @Body() body: UpdateAccountDto,
   ) {
     return this.usersService.updateAccount(request.user.userId, body);
+  }
+
+  @Post('me/avatar')
+  @BearerOnly()
+  @UseGuards(AuthGuard('jwt'))
+  @ApiBearerAuth('accessToken')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }),
+  )
+  @ApiOperation({ summary: 'Upload or replace the current user profile photo' })
+  @ApiResponse({
+    status: 201,
+    description: 'The updated user record with avatarUrl',
+    type: UserResponseDto,
+  })
+  async uploadAvatar(
+    @Req() request: { user: { userId: string } },
+    @UploadedFile()
+    file: { buffer: Buffer; mimetype: string; size: number } | undefined,
+  ) {
+    return this.usersService.uploadAvatar(request.user.userId, file);
+  }
+
+  @Delete('me/avatar')
+  @BearerOnly()
+  @UseGuards(AuthGuard('jwt'))
+  @ApiBearerAuth('accessToken')
+  @ApiOperation({ summary: 'Remove the current user profile photo' })
+  async deleteAvatar(@Req() request: { user: { userId: string } }) {
+    return this.usersService.deleteAvatar(request.user.userId);
+  }
+
+  @Get(':id/avatar')
+  @ApiOperation({ summary: 'Fetch a user profile photo' })
+  async getAvatar(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Res() res: Response,
+  ) {
+    const { buffer, mimeType } = await this.usersService.getAvatarFile(id);
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.send(buffer);
   }
 
   @Post('me/google-account')

@@ -12,6 +12,7 @@ import { SmsModule } from '../sms/sms.module';
 import { UsersModule } from '../users/users.module';
 import { FirebaseModule } from './firebase.module';
 import { GoogleAuthService } from './google-auth.service';
+import { AppleAuthService } from './apple-auth.service';
 import { EmailService } from '../email/email.service';
 
 @Module({
@@ -30,6 +31,7 @@ import { EmailService } from '../email/email.service';
     TotpCryptoService,
     DevOnlyGuard,
     GoogleAuthService,
+    AppleAuthService,
     EmailService,
   ],
   exports: [AuthService, JwtStrategy, TotpCryptoService, PassportModule],

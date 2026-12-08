@@ -69,7 +69,11 @@ model User {
   phoneNumber            String?                     @unique
   firebaseUid            String?                     @unique
   googleSubject          String?                     @unique
+  appleSubject           String?                     @unique
   fullName               String
+  avatarUrl              String?
+  avatarStorageKey       String?
+  avatarMimeType         String?
   role                   UserRole                    @default(CUSTOMER)
   status                 UserStatus                  @default(ACTIVE)
   phoneVerifiedAt        DateTime?

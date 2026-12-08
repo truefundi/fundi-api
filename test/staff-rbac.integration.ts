@@ -55,9 +55,17 @@ const permissions = new PermissionsService(db);
 const policy = new StaffAccountPolicyService(permissions);
 const audit = new AuditService(db);
 const staff = new StaffService(db, permissions, policy, audit, events);
-const users = new UsersService(db, policy, permissions, audit, events, {
-  processUid: async () => true,
-} as never);
+const users = new UsersService(
+  db,
+  policy,
+  permissions,
+  audit,
+  events,
+  {
+    processUid: async () => true,
+  } as never,
+  {} as never,
+);
 
 function sql(text: string) {
   const connection = new URL(url);

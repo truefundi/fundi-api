@@ -167,22 +167,6 @@ describe('PaymentsService mock booking payments', () => {
       serviceCategoryId: serviceId,
     });
 
-    it('requires a phone number before creating a booking payment', async () => {
-      const { service, paymentCreate } = createService(
-        1000,
-        true,
-        'development',
-        null,
-      );
-
-      await expect(
-        service.createMockPayment('customer-1', {
-          serviceCategoryId: 'category-1',
-        }),
-      ).rejects.toThrow('Provide a phone number before creating a booking payment.');
-      expect(paymentCreate).not.toHaveBeenCalled();
-    });
-
     expect(prisma.serviceCategory.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
@@ -192,6 +176,24 @@ describe('PaymentsService mock booking payments', () => {
         },
       }),
     );
+  });
+
+  it('requires a phone number before creating a booking payment', async () => {
+    const { service, paymentCreate } = createService(
+      1000,
+      true,
+      'development',
+      null,
+    );
+
+    await expect(
+      service.createMockPayment('customer-1', {
+        serviceCategoryId: 'category-1',
+      }),
+    ).rejects.toThrow(
+      'Provide a phone number before creating a booking payment.',
+    );
+    expect(paymentCreate).not.toHaveBeenCalled();
   });
 
   it('charges the service category SOS fee and records the request type', async () => {

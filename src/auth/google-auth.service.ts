@@ -26,7 +26,7 @@ export class GoogleAuthService {
     });
     if (!user) {
       throw new NotFoundException(
-        'No Fundi account is linked to this Google account. Register first.',
+        'No Fundi account is linked to this Google account. If you already have a Fundi account, sign in to it and link Google from your profile.',
       );
     }
 
@@ -67,7 +67,7 @@ export class GoogleAuthService {
       await this.compensateFirebaseIdentity(identity.uid);
       if (this.isPrismaUniqueConstraintError(error)) {
         throw new ConflictException(
-          'An account with this phone number or email already exists.',
+          'An account with this phone number or email already exists. Sign in to the existing account and link Google from your profile.',
         );
       }
       throw error;

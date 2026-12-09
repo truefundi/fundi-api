@@ -217,6 +217,15 @@ export class AuthService {
     }
   }
 
+  /** Whether a new account can use this (already normalized) phone number. */
+  async checkPhoneAvailability(phoneNumber: string) {
+    const existing = await this.prisma.user.findUnique({
+      where: { phoneNumber },
+      select: { id: true },
+    });
+    return { phoneNumber, available: !existing };
+  }
+
   // Checks account existence and active status before creating a login OTP.
   async requestLoginOtp(phoneNumber: string) {
     const user = await this.prisma.user.findUnique({ where: { phoneNumber } });

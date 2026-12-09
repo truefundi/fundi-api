@@ -163,6 +163,7 @@ const JOB_INCLUDE = {
       paymentClaim: { select: { paymentMethod: true } },
     },
   },
+  conversation: { select: { agreedAmount: true } },
   dispute: {
     include: { resolvedBy: { select: { fullName: true } } },
   },
@@ -2237,6 +2238,68 @@ export class JobsService {
       metadata: { hiddenBy: side },
     });
     return { message: 'Job hidden from your history.' };
+  }
+
+  async deleteUnacceptedCustomerRequest(customerId: string, jobId: string) {
+    let objectKeys: string[] = [];
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`
+        SELECT "id" FROM "jobs"
+        WHERE "id" = ${jobId} AND "customerId" = ${customerId}
+        FOR UPDATE`;
+      const job = await tx.job.findFirst({
+        where: { id: jobId, customerId },
+        select: {
+          id: true,
+          status: true,
+          technicianId: true,
+          media: { select: { objectKey: true } },
+        },
+      });
+      if (!job) throw new NotFoundException('Job not found.');
+      if (job.status !== JobStatus.OPEN || job.technicianId) {
+        throw new ConflictException(
+          'This request can no longer be deleted because a technician may have accepted it.',
+        );
+      }
+
+      const acceptedOffer = await tx.jobOffer.findFirst({
+        where: { jobId, status: JobOfferStatus.ACCEPTED },
+        select: { id: true },
+      });
+      if (acceptedOffer) {
+        throw new ConflictException(
+          'This request has already been accepted and cannot be deleted.',
+        );
+      }
+
+      const deleted = await tx.job.deleteMany({
+        where: {
+          id: jobId,
+          customerId,
+          status: JobStatus.OPEN,
+          technicianId: null,
+        },
+      });
+      if (!deleted.count) {
+        throw new ConflictException(
+          'This request has already been accepted and cannot be deleted.',
+        );
+      }
+      objectKeys = job.media.map((item) => item.objectKey);
+      await this.audit.log(
+        {
+          entityType: 'Job',
+          entityId: jobId,
+          action: 'CUSTOMER_JOB_REQUEST_DELETED',
+          actorId: customerId,
+          fromStatus: job.status,
+        },
+        tx,
+      );
+    });
+    await this.deleteStoredFiles(objectKeys);
+    return { message: 'Job request deleted.' };
   }
 
   async listCancellationRequests() {
@@ -4828,6 +4891,7 @@ export class JobsService {
         longitude: job.longitude,
       },
       offeredAmount: job.offeredAmount,
+      agreedAmount: job.conversation?.agreedAmount ?? null,
       currency: job.currency,
       priority: job.priority,
       requestType: job.requestType,
@@ -4918,7 +4982,7 @@ export class JobsService {
       completedAt: job.completedAt,
       cancellationReason: job.cancellationReason,
       rating:
-        job.ratingOverall === null
+        viewer === 'technician' || job.ratingOverall === null
           ? null
           : {
               overall: job.ratingOverall,

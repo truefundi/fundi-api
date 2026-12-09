@@ -83,6 +83,23 @@ export class AuthController {
     return this.authService.register(body);
   }
 
+  @Post('phone/availability')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Check whether a phone number can be used to register',
+    description:
+      'Lets the app stop a sign-up at the phone number step instead of after the PIN. Returns `available: false` when an account already uses the number. Registration still checks again.',
+  })
+  @ApiResponse({
+    status: 200,
+    schema: { example: { phoneNumber: '+250788123456', available: true } },
+  })
+  @ApiValidationFailed()
+  async phoneAvailability(@Body() body: PhoneDto) {
+    return this.authService.checkPhoneAvailability(body.phoneNumber);
+  }
+
   @Post('register/pin')
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @HttpCode(HttpStatus.OK)

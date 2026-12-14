@@ -1,4 +1,3 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import { AuthService } from './auth.service';
 import { FirebaseIdentityService } from './firebase-identity.service';
@@ -127,8 +126,8 @@ describe('GoogleAuthService', () => {
   it('does not silently create an account during Google login', async () => {
     const { service, auth } = createService();
 
-    await expect(service.login('firebase-id-token')).rejects.toBeInstanceOf(
-      NotFoundException,
+    await expect(service.login('firebase-id-token')).rejects.toThrow(
+      'If you already have a Fundi account, sign in to it and link Google from your profile.',
     );
     expect(auth.issueUserSession).not.toHaveBeenCalled();
   });
@@ -158,7 +157,9 @@ describe('GoogleAuthService', () => {
         fullName: 'Google User',
         phoneNumber: '+250788123456',
       }),
-    ).rejects.toBeInstanceOf(ConflictException);
+    ).rejects.toThrow(
+      'Sign in to the existing account and link Google from your profile.',
+    );
     expect(firebase.deleteUser).toHaveBeenCalledWith(identity.uid);
   });
 });

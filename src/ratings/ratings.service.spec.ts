@@ -352,35 +352,21 @@ describe('RatingsService', () => {
     );
   });
 
-  it('lets the customer change their own rating without touching who submitted it', async () => {
+  it('does not let a customer change a submitted rating', async () => {
     const { service, tx, audit } = setup();
-    tx.jobRating.findUnique.mockResolvedValue({
-      ...rating,
-      responses: rating.responses,
-    });
-    await service.updateJobRatingAsOwner(customerId, jobId, {
-      comment: 'Even better on reflection',
-      responses: [
-        { itemId: item1.id, score: 5 },
-        { itemId: item2.id, score: 5 },
-      ],
-    });
-
-    expect(tx.jobRating.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: rating.id },
-        data: { comment: 'Even better on reflection' },
+    await expect(
+      service.updateJobRatingAsOwner(customerId, jobId, {
+        comment: 'Even better on reflection',
       }),
-    );
-    expect(audit.log).toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'UPDATED', actorId: customerId }),
-      tx,
-    );
+    ).rejects.toThrow('cannot be changed');
+
+    expect(tx.jobRating.update).not.toHaveBeenCalled();
+    expect(audit.log).not.toHaveBeenCalled();
   });
 
   it('does not let another customer change a rating', async () => {
-    const { service, tx } = setup();
-    tx.jobRating.findUnique.mockResolvedValue({
+    const { service, prisma } = setup();
+    prisma.jobRating.findUnique.mockResolvedValue({
       ...rating,
       responses: rating.responses,
     });
@@ -389,8 +375,8 @@ describe('RatingsService', () => {
     ).rejects.toThrow('Rating not found.');
   });
 
-  it('summarizes technician ratings without exposing customer details to the technician', async () => {
-    const { service } = setup();
+  it('returns only aggregate ratings to technicians', async () => {
+    const { service, prisma } = setup();
     const result = await service.listMyTechnicianRatings('tech-user-1', {});
 
     expect(result.summary).toMatchObject({
@@ -398,11 +384,8 @@ describe('RatingsService', () => {
       responseCount: 2,
       averageScore: 4.5,
     });
-    expect(result.data[0]).not.toHaveProperty('customer');
-    expect(result.data[0].responses).toEqual([
-      { itemId: item1.id, item: item1.name, score: 5 },
-      { itemId: item2.id, item: item2.name, score: 4 },
-    ]);
+    expect(result.data).toEqual([]);
+    expect(prisma.jobRating.findMany).not.toHaveBeenCalled();
   });
 
   it('shows public reviews with the reviewer first name and initial only', async () => {

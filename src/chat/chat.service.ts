@@ -11,6 +11,7 @@ import {
   ChatMessageType,
   ChatRoomStatus,
   ChatSenderRole,
+  JobWorkStatus,
   JobStatus,
   Prisma,
   UserRole,
@@ -794,14 +795,82 @@ export class ChatService {
     dto: JobWorkStatusDto,
   ) {
     const { room, member } = await this.getCurrentMember(userId, roomId);
+    const side = this.side(member.role);
+    const before = await this.prisma.job.findUnique({
+      where: { id: room.jobId },
+      select: { workStatus: true },
+    });
     const result = await this.jobs.updateWorkStatus(
       userId,
       room.jobId,
-      this.side(member.role),
+      side,
       dto,
     );
     this.publishJobUpdated(roomId, room.jobId);
+    await this.postWorkStatusNote(
+      roomId,
+      userId,
+      side,
+      before?.workStatus ?? null,
+      dto,
+    );
     return result;
+  }
+
+  /**
+   * Records the work step in the chat itself ("The technician is on the way."),
+   * so both sides see when each step happened. The status change has already
+   * been saved, so a failure here is logged and never fails the request.
+   */
+  private async postWorkStatusNote(
+    roomId: string,
+    viewerId: string,
+    side: 'customer' | 'technician',
+    previous: JobWorkStatus | null,
+    dto: JobWorkStatusDto,
+  ) {
+    const reason = dto.reason?.trim();
+    const text =
+      side === 'customer'
+        ? 'The client confirmed the job is done.'
+        : dto.status === JobWorkStatus.HEADING_TO_LOCATION
+          ? 'The technician is on the way.'
+          : dto.status === JobWorkStatus.ARRIVED
+            ? 'The technician has arrived.'
+            : dto.status === JobWorkStatus.IN_PROGRESS
+              ? previous === JobWorkStatus.ON_HOLD
+                ? 'The technician resumed the work.'
+                : 'The technician started working.'
+              : dto.status === JobWorkStatus.ON_HOLD
+                ? `The technician put the work on hold${reason ? `: ${reason}` : '.'}`
+                : dto.status === JobWorkStatus.COMPLETED
+                  ? 'The technician marked the job as finished.'
+                  : null;
+    if (!text) return;
+    try {
+      const message = await this.prisma.chatMessage.create({
+        data: {
+          roomId,
+          senderRole: ChatSenderRole.SYSTEM,
+          type: ChatMessageType.SYSTEM,
+          text,
+        },
+        include: CHAT_MESSAGE_INCLUDE,
+      });
+      await this.prisma.chatRoom.update({
+        where: { id: roomId },
+        data: { updatedAt: new Date() },
+      });
+      this.realtime.publish(
+        roomId,
+        'chat:message:new',
+        await this.messageResponse(message, viewerId),
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Could not post the work status note for room ${roomId}: ${String(error)}`,
+      );
+    }
   }
 
   async requestPause(userId: string, roomId: string) {

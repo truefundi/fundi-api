@@ -187,7 +187,7 @@ export class RatingsService {
       jobId,
       items,
       canSubmit: !rating && job.ratedAt === null,
-      canEdit: !!rating,
+      canEdit: false,
       rating: rating ? this.toResponse(rating, false) : null,
     };
   }
@@ -251,13 +251,22 @@ export class RatingsService {
     return this.updateJobRating(jobId, dto, adminId, undefined);
   }
 
-  /** The customer changes their own rating; the scored items stay the same. */
-  updateJobRatingAsOwner(
+  /** Customer ratings are final; only admins can correct them. */
+  async updateJobRatingAsOwner(
     ownerId: string,
     jobId: string,
-    dto: UpdateJobRatingDto,
+    _dto: UpdateJobRatingDto,
   ) {
-    return this.updateJobRating(jobId, dto, ownerId, ownerId);
+    const rating = await this.prisma.jobRating.findUnique({
+      where: { jobId },
+      select: { customerId: true },
+    });
+    if (!rating || rating.customerId !== ownerId) {
+      throw new NotFoundException('Rating not found.');
+    }
+    throw new ConflictException(
+      'A submitted rating cannot be changed. Contact support if it needs correction.',
+    );
   }
 
   private async updateJobRating(
@@ -391,13 +400,15 @@ export class RatingsService {
         _count: { _all: true },
         orderBy: { itemNameSnapshot: 'asc' },
       }),
-      this.prisma.jobRating.findMany({
-        where,
-        orderBy: { submittedAt: 'desc' },
-        skip: (page - 1) * limit,
-        take: limit,
-        include: RATING_INCLUDE,
-      }),
+      viewer === 'admin'
+        ? this.prisma.jobRating.findMany({
+            where,
+            orderBy: { submittedAt: 'desc' },
+            skip: (page - 1) * limit,
+            take: limit,
+            include: RATING_INCLUDE,
+          })
+        : Promise.resolve([]),
     ]);
 
     return {
@@ -415,9 +426,10 @@ export class RatingsService {
           responseCount: item._count._all,
         })),
       },
-      data: ratings.map((rating) =>
-        this.toResponse(rating, viewer === 'admin'),
-      ),
+      data:
+        viewer === 'admin'
+          ? ratings.map((rating) => this.toResponse(rating, true))
+          : [],
       pagination: {
         page,
         limit,

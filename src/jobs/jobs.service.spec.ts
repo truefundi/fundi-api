@@ -2135,6 +2135,107 @@ describe('JobsService automatic re-routing', () => {
     });
   });
 
+  describe('JobsService unaccepted customer request deletion', () => {
+    const createService = (
+      job: {
+        id: string;
+        status: JobStatus;
+        technicianId: string | null;
+        media: Array<{ objectKey: string }>;
+      },
+      acceptedOffer: { id: string } | null = null,
+    ) => {
+      const transaction = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: job.id }]),
+        job: {
+          findFirst: jest.fn().mockResolvedValue(job),
+          deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        jobOffer: {
+          findFirst: jest.fn().mockResolvedValue(acceptedOffer),
+        },
+      };
+      const prisma = {
+        $transaction: jest.fn((callback: (tx: typeof transaction) => Promise<unknown>) =>
+          callback(transaction),
+        ),
+      };
+      const storage = { delete: jest.fn().mockResolvedValue(undefined) };
+      const audit = { log: jest.fn().mockResolvedValue(undefined) };
+      const service = new JobsService(
+        prisma as unknown as PrismaService,
+        storage as never,
+        audit as never,
+        undefined as never,
+        undefined as never,
+        undefined as never,
+        undefined as never,
+        undefined as never,
+        undefined as never,
+      );
+      return { service, tx: transaction, storage, audit };
+    };
+
+    it('deletes an open, unassigned request and its stored media', async () => {
+      const { service, tx, storage, audit } = createService({
+        id: 'job-1',
+        status: JobStatus.OPEN,
+        technicianId: null,
+        media: [{ objectKey: 'jobs/job-1/photo.jpg' }],
+      });
+
+      await expect(
+        service.deleteUnacceptedCustomerRequest('customer-1', 'job-1'),
+      ).resolves.toEqual({ message: 'Job request deleted.' });
+
+      expect(tx.job.deleteMany).toHaveBeenCalledWith({
+        where: {
+          id: 'job-1',
+          customerId: 'customer-1',
+          status: JobStatus.OPEN,
+          technicianId: null,
+        },
+      });
+      expect(storage.delete).toHaveBeenCalledWith('jobs/job-1/photo.jpg');
+      expect(audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'CUSTOMER_JOB_REQUEST_DELETED' }),
+        tx,
+      );
+    });
+
+    it.each([
+      {
+        description: 'assigned jobs',
+        job: {
+          id: 'job-1',
+          status: JobStatus.ASSIGNED,
+          technicianId: 'technician-1',
+          media: [],
+        },
+        acceptedOffer: null,
+      },
+      {
+        description: 'accepted offers',
+        job: {
+          id: 'job-1',
+          status: JobStatus.OPEN,
+          technicianId: null,
+          media: [],
+        },
+        acceptedOffer: { id: 'offer-1' },
+      },
+    ])('refuses deletion for $description', async ({ job, acceptedOffer }) => {
+      const { service, tx, storage } = createService(job, acceptedOffer);
+
+      await expect(
+        service.deleteUnacceptedCustomerRequest('customer-1', 'job-1'),
+      ).rejects.toThrow('deleted');
+
+      expect(tx.job.deleteMany).not.toHaveBeenCalled();
+      expect(storage.delete).not.toHaveBeenCalled();
+    });
+  });
+
   it('explains when every eligible technician has already been asked', async () => {
     const prisma = {
       jobOffer: {

@@ -387,6 +387,20 @@ export class JobsController {
     return this.jobs.requestResume(user.id, jobId, 'customer');
   }
 
+  @Delete('mine/:jobId/request')
+  @Auth(UserRole.CUSTOMER)
+  @ApiOperation({
+    summary: 'Delete an unaccepted customer job request',
+    description:
+      'Deletes the customer’s open request only while no technician has accepted it.',
+  })
+  deleteUnacceptedRequest(
+    @CurrentUser() user: AuthUser,
+    @Param('jobId', ParseUUIDPipe) jobId: string,
+  ) {
+    return this.jobs.deleteUnacceptedCustomerRequest(user.id, jobId);
+  }
+
   @Delete('mine/:jobId')
   hide(
     @CurrentUser() user: AuthUser,

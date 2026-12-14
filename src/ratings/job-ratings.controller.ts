@@ -47,7 +47,7 @@ export class JobRatingsController {
   @ApiOperation({
     summary: 'Rate the assigned technician for a completed job',
     description:
-      'Optional: the job owner may submit one score from 1 to 5 for every active rating item. The owner can change it later with PATCH.',
+      'Optional: the job owner may submit one score from 1 to 5 for every active rating item. Submitted ratings are final.',
   })
   submit(
     @CurrentUser() user: AuthUser,
@@ -59,9 +59,9 @@ export class JobRatingsController {
 
   @Patch('rating')
   @ApiOperation({
-    summary: 'Change the caller’s rating for a completed job',
+    summary: 'Attempt to change the caller’s rating for a completed job',
     description:
-      'Updates the scores (same items as the original rating) and/or the comment.',
+      'Customer-submitted ratings cannot be changed. Only administrators can correct a rating.',
   })
   update(
     @CurrentUser() user: AuthUser,

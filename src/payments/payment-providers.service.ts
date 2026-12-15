@@ -137,10 +137,9 @@ export class PaymentProvidersService {
     });
   }
 
-  async assertMode(
+  async assertEnabled(
     tx: Prisma.TransactionClient,
     provider: MobilePaymentProvider,
-    mode: 'API' | 'MANUAL',
   ) {
     await tx.$queryRaw`SELECT "provider" FROM "payment_provider_settings"
       WHERE "provider"::text = ${provider} FOR SHARE`;
@@ -150,8 +149,17 @@ export class PaymentProvidersService {
     if (!setting?.isEnabled) {
       throw new ConflictException('This payment method is currently unavailable.');
     }
+    return setting;
+  }
+
+  async assertMode(
+    tx: Prisma.TransactionClient,
+    provider: MobilePaymentProvider,
+    mode: 'API' | 'MANUAL',
+  ) {
+    const setting = await this.assertEnabled(tx, provider);
     const effectiveMode =
-      setting?.apiEnabled && this.simulationAvailable() ? 'API' : 'MANUAL';
+      setting.apiEnabled && this.simulationAvailable() ? 'API' : 'MANUAL';
     if (effectiveMode !== mode) {
       throw new ConflictException({
         message:

@@ -11,7 +11,6 @@ import {
   JobCooperationStatus,
   JobRequestType,
   JobStatus,
-  MobilePaymentProvider,
   PaymentClaimStatus,
   Prisma,
 } from '@prisma/client';
@@ -439,11 +438,9 @@ export class PaymentsService {
     const result = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${customerId} FOR UPDATE`;
       if (dto.paymentMethod === 'MTN' || dto.paymentMethod === 'AIRTEL') {
-        await this.providers.assertMode(
-          tx,
-          dto.paymentMethod as MobilePaymentProvider,
-          'MANUAL',
-        );
+        // Manual "I have paid" claims stay available even when the provider is
+        // in API mode; only an enabled provider is required here.
+        await this.providers.assertEnabled(tx, dto.paymentMethod);
       }
       // Reject duplicate submissions rather than queueing another review.
       const pending = await tx.paymentClaim.findFirst({

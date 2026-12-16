@@ -135,6 +135,7 @@ describe('PaymentsService mock booking payments', () => {
           throw new ServiceUnavailableException();
       }),
       assertMode: jest.fn().mockResolvedValue(undefined),
+      assertEnabled: jest.fn().mockResolvedValue(undefined),
     };
     const events = {
       claimCreated: jest.fn().mockResolvedValue(undefined),
@@ -834,15 +835,39 @@ describe('PaymentsService mock booking payments', () => {
       expect.objectContaining({ action: 'SUBMITTED' }),
       tx,
     );
-    expect(providers.assertMode).toHaveBeenCalledWith(tx, 'MTN', 'MANUAL');
+    expect(providers.assertEnabled).toHaveBeenCalledWith(tx, 'MTN');
     expect(paymentCreate).not.toHaveBeenCalled();
     expect(events.claimCreated).toHaveBeenCalledWith(claim);
   });
 
-  it('rejects new mobile money claims when their provider is in API mode', async () => {
+  it('allows manual claims even when the provider is in API mode', async () => {
     const { service, providers, claimCreate, events } = createService();
+    // Claim submission only requires an enabled provider; API mode does not
+    // block customers who have already paid externally.
     providers.assertMode.mockRejectedValue(
       new ConflictException('Use API payments.'),
+    );
+    await expect(
+      service.submitPaymentClaim('customer-1', {
+        serviceCategoryId: 'category-1',
+        amount: 1000,
+        paymentMethod: PaymentClaimMethod.MTN,
+        paymentNumber: '+250788123456',
+      }),
+    ).resolves.toMatchObject({ status: PaymentClaimStatus.PENDING });
+    expect(providers.assertEnabled).toHaveBeenCalledWith(
+      expect.anything(),
+      'MTN',
+    );
+    expect(providers.assertMode).not.toHaveBeenCalled();
+    expect(claimCreate).toHaveBeenCalled();
+    expect(events.claimCreated).toHaveBeenCalled();
+  });
+
+  it('rejects mobile money claims when the provider is disabled', async () => {
+    const { service, providers, claimCreate, events } = createService();
+    providers.assertEnabled.mockRejectedValue(
+      new ConflictException('This payment method is currently unavailable.'),
     );
     await expect(
       service.submitPaymentClaim('customer-1', {

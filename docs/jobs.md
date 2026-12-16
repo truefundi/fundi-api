@@ -60,8 +60,8 @@ payments.
 
 Every job carries two identifiers:
 
-- `id` — the immutable UUID used in URLs and API calls.
-- `reference` — a human-readable number such as `FD-1126003`, meant for
+- `id`  Ethe immutable UUID used in URLs and API calls.
+- `reference`  Ea human-readable number such as `FD-1126003`, meant for
   display and support conversations. It is built from the job's creation
   month (`MMYY`, Kigali time) plus a per-month sequence: `FD-` + `1126` +
   `003` is the third job created in November 2026. The counter restarts at
@@ -110,7 +110,7 @@ management, technician rating views, and administrator endpoints.
 
 ### Verify an account phone before creating a job
 
-**POST** `/api/v1/jobs/phone-verification/request` — customer or technician
+**POST** `/api/v1/jobs/phone-verification/request`  Ecustomer or technician
 bearer token. Customers may omit the body to verify the current account phone,
 or submit a different number to verify and replace it. Technicians may only
 verify their current number and still need a new verification for each job.
@@ -153,7 +153,7 @@ one-use `verificationId` must still be passed to that job.
 
 **GET**
 `/api/v1/jobs/matching-technicians?serviceCategoryId={{categoryId}}&latitude=-1.9536&longitude=30.0606`
-— customer or technician bearer token; no body.
+ Ecustomer or technician bearer token; no body.
 
 For an unlisted service, replace `serviceCategoryId` with
 `otherServiceName=Solar%20panel%20installation`. Supply exactly one service
@@ -250,7 +250,7 @@ and do not create a job request or send an offer.
 
 ### Create a job
 
-**POST** `/api/v1/jobs` — customer or technician bearer token. Use **Body → form-data**
+**POST** `/api/v1/jobs`  Ecustomer or technician bearer token. Use **Body ↁEform-data**
 because photos and video are supported. Add the values below as text fields;
 the JSON is a shape reference, not a raw JSON body:
 
@@ -281,13 +281,13 @@ the payment workflow requires a `serviceCategoryId`. Choose a configured categor
 verification is consumed when supplied.
 
 Optional files: up to five `photos` (JPEG, PNG, or WebP; 5 MiB each) and one
-`video` (MP4; up to 50 MiB and 30 seconds). Use repeated `photos` fields for
+`video` (MP4; up to 200 MiB and 120 seconds (2 minutes)). Use repeated `photos` fields for
 multiple images. For jobs without attachments, the request may use JSON.
 
 ### Create an SOS job
 
-**POST** `/api/v1/jobs/sos` — customer or technician bearer token; use
-**Body → form-data**. First create an SOS payment (`requestType: "SOS"`). If
+**POST** `/api/v1/jobs/sos`  Ecustomer or technician bearer token; use
+**Body ↁEform-data**. First create an SOS payment (`requestType: "SOS"`). If
 required by the account's verification state, verify the job owner's phone.
 Submit the same fields as job creation:
 `paymentId`, `serviceCategoryId`, `description`,
@@ -314,7 +314,7 @@ technician, provided the payment remains valid.
 
 ### Propose a technician
 
-**POST** `/api/v1/jobs/mine/{{jobId}}/requests` — job-owner bearer token:
+**POST** `/api/v1/jobs/mine/{{jobId}}/requests`  Ejob-owner bearer token:
 
 ```json
 {
@@ -502,7 +502,7 @@ only hide jobs and never permanently delete them.
 
 ## Disputes
 
-Either the customer who owns a job or its currently assigned technician can open one dispute after a technician has been assigned. The reason must be 10–2,000 characters. A second dispute for the same job returns `409 Conflict`.
+Either the customer who owns a job or its currently assigned technician can open one dispute after a technician has been assigned. The reason must be 10 E,000 characters. A second dispute for the same job returns `409 Conflict`.
 
 | Method | Path                             | Purpose                                                         |
 | ------ | -------------------------------- | --------------------------------------------------------------- |
@@ -519,7 +519,7 @@ Open a dispute with:
 }
 ```
 
-The create endpoint returns the caller's normal job response, including the dispute reason, opener, and opening time. Admin resolution requires `outcome` (`CUSTOMER`, `TECHNICIAN`, or `PARTIAL`), `amount` in RWF, and a 2–2,000 character `note`. Resolution is immutable and does not itself process or transfer money.
+The create endpoint returns the caller's normal job response, including the dispute reason, opener, and opening time. Admin resolution requires `outcome` (`CUSTOMER`, `TECHNICIAN`, or `PARTIAL`), `amount` in RWF, and a 2 E,000 character `note`. Resolution is immutable and does not itself process or transfer money.
 
 `GET /admin/jobs` returns a JSON array of admin job objects. `GET /admin/jobs/:jobId` returns one admin job object directly. Admin responses include `customer`, `assignmentHistory`, and `offers`, in addition to the common job fields.
 
@@ -625,7 +625,7 @@ mutual confirmation, and is marked completed when both sides complete the job.
 
 An expired payment does not automatically delete or cancel the job. The
 customer must make another payment and create a new job request. Administrators
-can extend a payment by 1–30 days; see [Booking Payments API](booking-payments.md).
+can extend a payment by 1 E0 days; see [Booking Payments API](booking-payments.md).
 
 ## Shared job media download
 

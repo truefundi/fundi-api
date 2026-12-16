@@ -3808,7 +3808,7 @@
             "method": "POST",
             "header": [],
             "url": "{{baseUrl}}/api/v1/chat/rooms/{{chatRoomId}}/messages/media",
-            "description": "Use Body > form-data: type=IMAGE (or FILE, VOICE_NOTE, VIDEO) as Text, file as File, and optional durationSeconds for a voice note. Limits: image 10 MiB, document 20 MiB, voice 20 MiB/5 min, video 50 MiB/60 seconds.",
+            "description": "Use Body > form-data: type=IMAGE (or FILE, VOICE_NOTE, VIDEO) as Text, file as File, and optional durationSeconds for a voice note. Limits: image 10 MiB, document 20 MiB, voice 20 MiB/5 min, video 200 MiB/120 seconds.",
             "body": {
               "mode": "formdata",
               "formdata": [

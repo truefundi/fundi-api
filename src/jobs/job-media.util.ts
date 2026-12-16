@@ -93,7 +93,8 @@ function validateVideo(file: JobUpload): ValidatedJobUpload {
     throw new BadRequestException('The job video must not be empty.');
   }
   if (file.buffer.length > JOB_MAX_VIDEO_BYTES) {
-    throw new BadRequestException('The job video must be 50 MiB or smaller.');
+    const maxMib = JOB_MAX_VIDEO_BYTES / (1024 * 1024);
+    throw new BadRequestException(`The job video must be ${maxMib} MiB or smaller.`);
   }
   const durationSeconds = mp4DurationSeconds(file.buffer);
   if (durationSeconds === null) {
@@ -103,7 +104,7 @@ function validateVideo(file: JobUpload): ValidatedJobUpload {
   }
   if (durationSeconds <= 0 || durationSeconds > JOB_MAX_VIDEO_SECONDS) {
     throw new BadRequestException(
-      'The job video must be 30 seconds or shorter.',
+      `The job video must be ${JOB_MAX_VIDEO_SECONDS} seconds or shorter.`,
     );
   }
   return {

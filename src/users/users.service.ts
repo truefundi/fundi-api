@@ -6,6 +6,8 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import { hash } from 'bcrypt';
+import { ConfigService } from '@nestjs/config';
 import { StorageService } from '../storage/storage.service';
 import { AuditService } from '../audit/audit.service';
 import { StaffAccountPolicyService } from '../staff/staff-account-policy.service';
@@ -59,6 +61,8 @@ const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 
 @Injectable()
 export class UsersService {
+  private readonly passwordBcryptRounds: number;
+
   constructor(
     private prisma: PrismaService,
     private readonly policy: StaffAccountPolicyService,
@@ -67,8 +71,14 @@ export class UsersService {
     private readonly events: StaffAccessEventsService,
     private readonly firebaseAccountDeletion: FirebaseAccountDeletionService,
     private readonly firebaseIdentity: FirebaseIdentityService,
+    private readonly configService: ConfigService,
     @Optional() private readonly storage?: StorageService,
-  ) {}
+  ) {
+    this.passwordBcryptRounds = this.configService.get<number>(
+      'auth.passwordBcryptRounds',
+      12,
+    );
+  }
 
   // Creates an account using admin-supplied role and status values.
   async create(input: CreateUserDto, actorId: string) {
@@ -82,6 +92,10 @@ export class UsersService {
               'Staff accounts require an email address.',
             );
         } else await this.permissions.require(actorId, ['users.manage'], tx);
+        const passwordHash =
+          input.password && isStaffRole(input.role)
+            ? await hash(input.password, this.passwordBcryptRounds)
+            : undefined;
         const user = await tx.user.create({
           data: {
             fullName: input.fullName.trim(),
@@ -89,6 +103,7 @@ export class UsersService {
             email: input.email || null,
             role: input.role || UserRole.CUSTOMER,
             status: input.status || UserStatus.ACTIVE,
+            ...(passwordHash ? { passwordHash } : {}),
           },
           select: USER_RESPONSE_SELECT,
         });

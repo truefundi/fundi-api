@@ -8,7 +8,7 @@ export const JOB_LOCATION_MATCH_POINTS = 40;
 export const JOB_MINIMUM_MATCH_SCORE = 50;
 export const JOB_MAX_PHOTOS = 5;
 export const JOB_MAX_PHOTO_BYTES = 5 * 1024 * 1024;
-export const JOB_MAX_VIDEO_BYTES = 50 * 1024 * 1024;
-export const JOB_MAX_VIDEO_SECONDS = 30;
+export const JOB_MAX_VIDEO_BYTES = 200 * 1024 * 1024;
+export const JOB_MAX_VIDEO_SECONDS = 120;
 export const JOB_MAX_MEDIA_BYTES =
   JOB_MAX_PHOTOS * JOB_MAX_PHOTO_BYTES + JOB_MAX_VIDEO_BYTES;

@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { JobMediaType } from '@prisma/client';
-import { JOB_MAX_PHOTO_BYTES } from './job.constants';
+import { JOB_MAX_PHOTO_BYTES, JOB_MAX_VIDEO_SECONDS } from './job.constants';
 import { validateJobUploads } from './job-media.util';
 
 function box(type: string, content: Buffer): Buffer {
@@ -20,27 +20,27 @@ function mp4WithDuration(seconds: number): Buffer {
 }
 
 describe('job media validation', () => {
-  it('accepts a valid short MP4 and records its duration', () => {
+  it('accepts a valid MP4 within the duration limit and records its duration', () => {
     const [video] = validateJobUploads([], {
       originalname: 'repair.mp4',
-      buffer: mp4WithDuration(30),
+      buffer: mp4WithDuration(JOB_MAX_VIDEO_SECONDS),
     });
 
     expect(video).toMatchObject({
       type: JobMediaType.VIDEO,
       mimeType: 'video/mp4',
       extension: 'mp4',
-      durationSeconds: 30,
+      durationSeconds: JOB_MAX_VIDEO_SECONDS,
     });
   });
 
-  it('rejects a video longer than 30 seconds', () => {
+  it('rejects a video longer than the configured limit', () => {
     expect(() =>
       validateJobUploads([], {
         originalname: 'long.mp4',
-        buffer: mp4WithDuration(31),
+        buffer: mp4WithDuration(JOB_MAX_VIDEO_SECONDS + 1),
       }),
-    ).toThrow('The job video must be 30 seconds or shorter.');
+    ).toThrow(`The job video must be ${JOB_MAX_VIDEO_SECONDS} seconds or shorter.`);
   });
 
   it('rejects an MP4 without a readable movie duration', () => {

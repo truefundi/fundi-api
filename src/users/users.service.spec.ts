@@ -114,6 +114,7 @@ describe('UsersService', () => {
         email_verified: true,
       }),
     };
+    const config = { get: jest.fn((_k: string, d?: unknown) => d ?? 12) };
     const service = new UsersService(
       prisma as unknown as PrismaService,
       policy as never,
@@ -122,6 +123,7 @@ describe('UsersService', () => {
       events as never,
       firebaseAccountDeletion as unknown as import('./firebase-account-deletion.service').FirebaseAccountDeletionService,
       firebaseIdentity as never,
+      config as never,
     );
     return {
       service,

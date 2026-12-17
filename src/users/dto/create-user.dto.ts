@@ -1,4 +1,4 @@
-import { Transform } from 'class-transformer';
+﻿import { Transform } from 'class-transformer';
 import {
   IsEmail,
   IsEnum,
@@ -79,4 +79,24 @@ export class CreateUserDto {
   @IsOptional()
   @IsEnum(UserStatus)
   status?: UserStatus;
+
+  @ApiProperty({
+    example: 'FundiStaff@2026',
+    description:
+      'Optional initial password. Used when creating staff accounts from the dashboard so the account can sign in with email and password.',
+    format: 'password',
+    minLength: 8,
+    maxLength: 72,
+    required: false,
+  })
+  @IsOptional()
+  @IsString()
+  @MinLength(8)
+  @MaxLength(72)
+  @Matches(/[A-Z]/, { message: 'password must contain at least one uppercase letter' })
+  @Matches(/\d/, { message: 'password must contain at least one number' })
+  @Matches(/[^A-Za-z0-9]/, {
+    message: 'password must contain at least one non-alphanumeric character',
+  })
+  password?: string;
 }

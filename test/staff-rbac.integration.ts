@@ -55,6 +55,7 @@ const permissions = new PermissionsService(db);
 const policy = new StaffAccountPolicyService(permissions);
 const audit = new AuditService(db);
 const staff = new StaffService(db, permissions, policy, audit, events);
+const appConfig = { get: (_k: string, d?: unknown) => d ?? 12 } as never;
 const users = new UsersService(
   db,
   policy,
@@ -65,6 +66,7 @@ const users = new UsersService(
     processUid: async () => true,
   } as never,
   {} as never,
+  appConfig,
 );
 
 function sql(text: string) {

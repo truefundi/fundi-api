@@ -6,6 +6,7 @@ import { JobsModule } from '../jobs/jobs.module';
 import { StorageModule } from '../storage/storage.module';
 import { AdminChatController } from './admin-chat.controller';
 import { ChatController } from './chat.controller';
+import { ChatMediaConverter } from './chat-media-converter.service';
 import { ChatGateway } from './chat.gateway';
 import { ChatRealtimeModule } from './chat-realtime.module';
 import { ChatService } from './chat.service';
@@ -20,7 +21,7 @@ import { ChatService } from './chat.service';
     StorageModule,
   ],
   controllers: [ChatController, AdminChatController],
-  providers: [ChatService, ChatGateway],
+  providers: [ChatService, ChatGateway, ChatMediaConverter],
   exports: [ChatService],
 })
 export class ChatModule {}

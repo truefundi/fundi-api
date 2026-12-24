@@ -90,6 +90,8 @@ model User {
   phoneVerifications     CustomerPhoneVerification[]
   chatMemberships        ChatRoomMember[]
   chatMessageReads       ChatMessageRead[]
+  chatMessageReactions   ChatMessageReaction[]
+  chatMessagesHidden     ChatMessageHidden[]
   resolvedDisputes       Dispute[]                   @relation("DisputeResolver")
   notifications          Notification[]
   pushTokens             PushToken[]
@@ -578,12 +580,12 @@ model BookingPayment {
 
 /// One independent dashboard toggle per mobile money provider. Off means manual review.
 model PaymentProviderSetting {
-  provider      MobilePaymentProvider @id
-  isEnabled     Boolean               @default(false)
-  apiEnabled    Boolean               @default(false)
-  paymentCode   String?
-  instructions  String?
-  updatedAt     DateTime              @updatedAt
+  provider     MobilePaymentProvider @id
+  isEnabled    Boolean               @default(false)
+  apiEnabled   Boolean               @default(false)
+  paymentCode  String?
+  instructions String?
+  updatedAt    DateTime              @updatedAt
 
   @@map("payment_provider_settings")
 }
@@ -827,31 +829,43 @@ model ChatRoomMember {
 }
 
 model ChatMessage {
-  id               String            @id @default(uuid())
+  id               String                @id @default(uuid())
   roomId           String
   senderId         String?
   senderRole       ChatSenderRole
   type             ChatMessageType
   text             String?
-  objectKey        String?           @unique
+  objectKey        String?               @unique
   mimeType         String?
   originalFileName String?
   sizeBytes        Int?
   durationSeconds  Float?
+  /// Loudness of a voice note from start to end, 0-100, for drawing its wave.
+  waveform         Int[]                 @default([])
+  /// The place of a LOCATION message or the person of a CONTACT message.
+  payload          Json?
+  replyToId        String?
+  /// When the other member's device received the message.
+  deliveredAt      DateTime?
   editedAt         DateTime?
   deletedAt        DateTime?
   deletedById      String?
-  isTombstone      Boolean           @default(false)
+  isTombstone      Boolean               @default(false)
   blockedAt        DateTime?
   blockedById      String?
   blockReason      String?
-  createdAt        DateTime          @default(now())
-  updatedAt        DateTime          @updatedAt
-  room             ChatRoom          @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+  room             ChatRoom              @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  replyTo          ChatMessage?          @relation("ChatMessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies          ChatMessage[]         @relation("ChatMessageReplies")
   reads            ChatMessageRead[]
+  reactions        ChatMessageReaction[]
+  hiddenFor        ChatMessageHidden[]
 
   @@index([roomId, createdAt, id])
   @@index([senderId, createdAt])
+  @@index([replyToId])
   @@map("chat_messages")
 }
 
@@ -866,6 +880,34 @@ model ChatMessageRead {
   @@unique([messageId, userId])
   @@index([userId, readAt])
   @@map("chat_message_reads")
+}
+
+/// One emoji per person per message; choosing another replaces it.
+model ChatMessageReaction {
+  id        String      @id @default(uuid())
+  messageId String
+  userId    String
+  emoji     String
+  createdAt DateTime    @default(now())
+  message   ChatMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId])
+  @@map("chat_message_reactions")
+}
+
+/// A message one member removed from their own view. The other member and the
+/// administrators still see it.
+model ChatMessageHidden {
+  id        String      @id @default(uuid())
+  messageId String
+  userId    String
+  createdAt DateTime    @default(now())
+  message   ChatMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId])
+  @@map("chat_message_hidden")
 }
 
 /// A disagreement between the customer and the technician on a job. The admin
@@ -944,20 +986,23 @@ model AuditLog {
 /// the two sides agree, decline, or the negotiation lapses. Chat is limited to
 /// agreeing a price.
 model Conversation {
-  id            String                @id @default(uuid())
-  jobId         String                @unique
-  status        ConversationStatus    @default(PENDING)
-  currency      String                @default("RWF")
-  agreedAmount  Int?
-  offerCount    Int                   @default(0)
-  declinedById  String?
-  declineReason String?
-  startedAt     DateTime              @default(now())
-  lastMessageAt DateTime              @default(now())
-  closedAt      DateTime?
-  job           Job                   @relation(fields: [jobId], references: [id], onDelete: Cascade)
-  messages      ConversationMessage[]
-  offers        PriceOffer[]
+  id               String                @id @default(uuid())
+  jobId            String                @unique
+  status           ConversationStatus    @default(PENDING)
+  currency         String                @default("RWF")
+  agreedAmount     Int?
+  offerCount       Int                   @default(0)
+  declinedById     String?
+  declineReason    String?
+  startedAt        DateTime              @default(now())
+  lastMessageAt    DateTime              @default(now())
+  closedAt         DateTime?
+  /// Up to when each side has seen the negotiation, for unread price offers.
+  customerReadAt   DateTime?
+  technicianReadAt DateTime?
+  job              Job                   @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  messages         ConversationMessage[]
+  offers           PriceOffer[]
 
   @@index([status, lastMessageAt])
   @@index([lastMessageAt])
@@ -1175,6 +1220,8 @@ enum ChatMessageType {
   FILE
   IMAGE
   VIDEO
+  LOCATION
+  CONTACT
   SYSTEM
 }
 

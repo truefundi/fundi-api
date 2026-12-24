@@ -16,6 +16,7 @@ import {
   PriceOfferStatus,
 } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
+import { ChatRealtimeService } from '../chat/chat-realtime.service';
 import { PrismaService } from '../database/prisma.service';
 import { JobsService } from '../jobs/jobs.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -80,6 +81,7 @@ export class ConversationsService {
     private readonly audit: AuditService,
     private readonly jobs: JobsService,
     private readonly notifications: NotificationsService,
+    private readonly realtime?: ChatRealtimeService,
   ) {}
 
   /**
@@ -126,7 +128,8 @@ export class ConversationsService {
           technicianUserId !== null &&
           this.jobRequestDecliner(existing) !== null &&
           this.jobRequestDecliner(existing) !== technicianUserId);
-      if (!needsOpening || !technicianUserId) return this.toResponse(existing);
+      if (!needsOpening || !technicianUserId)
+        return this.toResponse(existing, userId);
     }
     if (!technicianUserId) {
       throw new ConflictException(
@@ -145,7 +148,7 @@ export class ConversationsService {
         error.code === 'P2002'
       ) {
         const race = await this.findByJobId(jobId);
-        if (race) return this.toResponse(race);
+        if (race) return this.toResponse(race, userId);
       }
       throw error;
     }
@@ -159,7 +162,28 @@ export class ConversationsService {
     this.assertParticipant(conversation, userId);
     await this.expireStaleOffers(conversationId);
     const refreshed = await this.find(conversationId);
-    return this.toResponse(refreshed);
+    return this.toResponse(refreshed, userId);
+  }
+
+  /** The caller has seen the negotiation, so its offers are no longer unread. */
+  async markRead(userId: string, conversationId: string) {
+    const conversation = await this.find(conversationId);
+    const role = this.assertParticipant(conversation, userId);
+    const readAt = new Date();
+    await this.prisma.conversation.update({
+      where: { id: conversationId },
+      data:
+        role === ConversationSender.CUSTOMER
+          ? { customerReadAt: readAt }
+          : { technicianReadAt: readAt },
+    });
+    await this.publishToChat(conversation.jobId, 'chat:conversation:read', {
+      jobId: conversation.jobId,
+      conversationId,
+      userId,
+      readAt,
+    });
+    return { conversationId, readAt };
   }
 
   /**
@@ -635,7 +659,7 @@ export class ConversationsService {
     ]);
 
     return {
-      data: rows.map((row) => this.toResponse(row)),
+      data: rows.map((row) => this.toResponse(row, userId)),
       pagination: {
         page,
         limit,
@@ -789,6 +813,10 @@ export class ConversationsService {
       dedupeKey?: string;
     },
   ): Promise<void> {
+    await this.publishToChat(conversation.jobId, 'chat:conversation:updated', {
+      jobId: conversation.jobId,
+      conversationId: conversation.id,
+    }).catch(() => undefined);
     if (!this.notifications) return;
     const recipientId =
       conversation.job.customerId === actorId
@@ -805,6 +833,17 @@ export class ConversationsService {
         dedupeKey: input.dedupeKey,
       })
       .catch(() => undefined);
+  }
+
+  /** Tells the open chats of the job that the negotiation changed. */
+  private async publishToChat(jobId: string, event: string, payload: object) {
+    if (!this.realtime) return;
+    const room = await this.prisma.chatRoom.findFirst({
+      where: { jobId },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true },
+    });
+    if (room) this.realtime.publish(room.id, event, payload);
   }
 
   private async find(conversationId: string): Promise<ConversationWithDetails> {
@@ -993,7 +1032,28 @@ export class ConversationsService {
     return message.offer;
   }
 
-  private toResponse(conversation: ConversationWithDetails) {
+  /** Offers and notes from the other side since the viewer last looked. */
+  private unreadCount(
+    conversation: ConversationWithDetails,
+    viewerId: string,
+  ): number {
+    const isCustomer = conversation.job.customerId === viewerId;
+    const readAt = isCustomer
+      ? conversation.customerReadAt
+      : conversation.technicianReadAt;
+    const counted: ConversationMessageType[] = [
+      ConversationMessageType.PRICE_OFFER,
+      ConversationMessageType.TEXT,
+    ];
+    return this.currentRoundMessages(conversation).filter(
+      (message) =>
+        counted.includes(message.type) &&
+        message.senderId !== viewerId &&
+        (!readAt || message.createdAt > readAt),
+    ).length;
+  }
+
+  private toResponse(conversation: ConversationWithDetails, viewerId?: string) {
     const pending = this.pendingOffer(conversation);
     // Phone numbers stay hidden until both sides confirm the deal (as on the job).
     const showContactDetails =
@@ -1013,6 +1073,9 @@ export class ConversationsService {
       startedAt: conversation.startedAt,
       lastMessageAt: conversation.lastMessageAt,
       closedAt: conversation.closedAt,
+      customerReadAt: conversation.customerReadAt,
+      technicianReadAt: conversation.technicianReadAt,
+      unreadCount: viewerId ? this.unreadCount(conversation, viewerId) : 0,
       request: {
         service:
           conversation.job.serviceCategory?.name ??

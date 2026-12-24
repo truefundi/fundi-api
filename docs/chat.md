@@ -19,9 +19,15 @@ Admin routes require an admin session cookie or administrator bearer token.
 | POST | `/chat/rooms/{{chatRoomId}}/messages` | Send a text message |
 | POST | `/chat/rooms/{{chatRoomId}}/messages/media` | Send a voice note, image, document, or short video |
 | GET | `/chat/rooms/{{chatRoomId}}/messages/{{chatMessageId}}/media` | Download a message attachment |
+| POST | `/chat/rooms/{{chatRoomId}}/messages/location` | Send a location |
+| POST | `/chat/rooms/{{chatRoomId}}/messages/contact` | Send a contact |
+| POST | `/chat/rooms/{{chatRoomId}}/delivered` | Mark messages through a message ID as delivered to this member's device |
 | POST | `/chat/rooms/{{chatRoomId}}/read` | Mark messages through a message ID as read |
-| PATCH | `/chat/rooms/{{chatRoomId}}/messages/{{chatMessageId}}` | Edit the sender's unread text message |
-| DELETE | `/chat/rooms/{{chatRoomId}}/messages/{{chatMessageId}}` | Delete/tombstone the sender's unread message |
+| PATCH | `/chat/rooms/{{chatRoomId}}/messages/{{chatMessageId}}` | Edit the sender's text message within 15 minutes of sending |
+| DELETE | `/chat/rooms/{{chatRoomId}}/messages/{{chatMessageId}}` | Delete/tombstone the sender's unread message for everyone |
+| POST | `/chat/rooms/{{chatRoomId}}/messages/{{chatMessageId}}/hide` | Delete a message for this member only |
+| PUT | `/chat/rooms/{{chatRoomId}}/messages/{{chatMessageId}}/reaction` | React with one emoji: `{"emoji":"👍"}`; replaces an earlier reaction |
+| DELETE | `/chat/rooms/{{chatRoomId}}/messages/{{chatMessageId}}/reaction` | Remove this member's reaction |
 | DELETE | `/chat/rooms/{{chatRoomId}}` | Archive this room for the member after the job is terminal |
 
 ### Send text
@@ -34,7 +40,8 @@ Admin routes require an admin session cookie or administrator bearer token.
 }
 ```
 
-Text is limited to 4,000 characters. Members cannot send when their room is
+Add `replyToMessageId` to a text, attachment, location, or contact to reply to a
+message in the same room. Text is limited to 4,000 characters. Members cannot send when their room is
 disabled, their membership is blocked, or the job is no longer active.
 
 ### Send an attachment
@@ -55,12 +62,32 @@ Allowed types and limits:
 - PDF, DOC, or DOCX files: 20 MiB.
 - Voice notes: 20 MiB and at most 5 minutes. Supply `durationSeconds` for
   voice notes.
-- MP4 or WebM videos: 50 MiB and at most 60 seconds. Duration is checked from
+- Videos: 50 MiB and at most 60 seconds. Duration is checked from
   the media container.
 
-The server checks file signatures and MIME/extension consistency. Attachment
-content is stored in private object storage; use the authenticated download
+The server detects the content from the file itself, not from its name or
+declared MIME type, and converts what phones cannot all play: voice notes to M4A
+(AMR, 3GP, OGG, WebM, CAF, FLAC, AIFF, WMA and others), videos to MP4, and
+uncommon images to JPEG. HEIC photos are converted by the app before upload.
+Conversion uses the `ffmpeg-static` package. Voice notes also get a `waveform`
+of loudness values for drawing. Attachment content is stored in private object storage; use the authenticated download
 endpoint rather than exposing storage URLs.
+
+### Send a location or a contact
+
+**POST** `{{baseUrl}}/api/v1/chat/rooms/{{chatRoomId}}/messages/location`
+
+```json
+{ "latitude": -1.9441, "longitude": 30.0619, "name": "Home", "address": "KG 7 Ave" }
+```
+
+**POST** `{{baseUrl}}/api/v1/chat/rooms/{{chatRoomId}}/messages/contact`
+
+```json
+{ "name": "Jean", "phoneNumbers": ["+250788111222"] }
+```
+
+The message's `payload` holds the location or contact.
 
 ### Mark messages read
 
@@ -80,7 +107,7 @@ arrive while the room is open are marked read as they become visible.
 
 ### Edit or delete a message
 
-Edit an unread text message with **PATCH**
+Edit a text message, read or not, within 15 minutes of sending it with **PATCH**
 `{{baseUrl}}/api/v1/chat/rooms/{{chatRoomId}}/messages/{{chatMessageId}}`:
 
 ```json
@@ -91,8 +118,9 @@ Edit an unread text message with **PATCH**
 
 Use **DELETE**
 `{{baseUrl}}/api/v1/chat/rooms/{{chatRoomId}}/messages/{{chatMessageId}}` to
-remove an unread message. Once the other member has read it, member edit/delete
-is unavailable. Deletion leaves a tombstone in the conversation.
+remove an unread message for everyone, which leaves a tombstone in the
+conversation. Once the other member has read it, a member can only delete it for
+themselves with `/hide`.
 
 ## Job actions from the room
 
@@ -175,6 +203,8 @@ Client events:
 | `chat:typing` | `{"roomId":"{{chatRoomId}}","active":true}` |
 
 The server emits `chat:message:new`, `chat:message:updated`,
+`chat:message:delivered`, `chat:conversation:updated` and
+`chat:conversation:read` (price offers sent and seen),
 `chat:message:deleted`, `chat:message:read`, `chat:message:moderated`,
 `chat:member:moderated`, `chat:room:updated`, `chat:job:updated`, and
 `chat:typing` to room members. A blocked or archived member's connected

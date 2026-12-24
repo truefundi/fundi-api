@@ -209,7 +209,8 @@ export class ChatGateway
   @SubscribeMessage('chat:message:send')
   async sendMessage(
     @ConnectedSocket() client: Socket,
-    @MessageBody() body: { roomId?: string; text?: string },
+    @MessageBody()
+    body: { roomId?: string; text?: string; replyToMessageId?: string },
   ) {
     return this.withSocketErrors(async () => {
       const identity = await this.requireIdentity(client);
@@ -222,6 +223,9 @@ export class ChatGateway
         identity.role,
         roomId,
         body.text,
+        typeof body.replyToMessageId === 'string'
+          ? body.replyToMessageId
+          : undefined,
       );
     });
   }

@@ -25,7 +25,15 @@ import { JobsService } from '../jobs/jobs.service';
 import { JobWorkStatusDto } from '../jobs/dto/job-action.dto';
 import { StorageService } from '../storage/storage.service';
 import { ChatRealtimeService } from './chat-realtime.service';
-import { CHAT_MEDIA_DOWNLOAD_TTL_SECONDS } from './chat.constants';
+import { ChatMediaConverter } from './chat-media-converter.service';
+import {
+  CHAT_EDIT_WINDOW_MS,
+  CHAT_MEDIA_DOWNLOAD_TTL_SECONDS,
+} from './chat.constants';
+import {
+  PostChatContactDto,
+  PostChatLocationDto,
+} from './dto/chat-message-extras.dto';
 import {
   ChatUpload,
   safeChatFileName,
@@ -82,6 +90,22 @@ type ChatRoomDetails = Prisma.ChatRoomGetPayload<{
 
 const CHAT_MESSAGE_INCLUDE = {
   reads: { select: { userId: true, readAt: true } },
+  reactions: {
+    select: { userId: true, emoji: true },
+    orderBy: { createdAt: 'asc' as const },
+  },
+  replyTo: {
+    select: {
+      id: true,
+      senderId: true,
+      senderRole: true,
+      type: true,
+      text: true,
+      originalFileName: true,
+      isTombstone: true,
+      blockedAt: true,
+    },
+  },
 } satisfies Prisma.ChatMessageInclude;
 
 type ChatMessageDetails = Prisma.ChatMessageGetPayload<{
@@ -99,6 +123,7 @@ export class ChatService {
     private readonly jobs: JobsService,
     private readonly realtime: ChatRealtimeService,
     private readonly permissions: PermissionsService,
+    private readonly converter: ChatMediaConverter,
   ) {}
 
   async listForMember(userId: string) {
@@ -135,14 +160,17 @@ export class ChatService {
           WHERE receipt."messageId" = chat_message."id"
             AND receipt."userId" = ${userId}
         )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM "chat_message_hidden" AS hidden
+          WHERE hidden."messageId" = chat_message."id"
+            AND hidden."userId" = ${userId}
+        )
       WHERE room_member."userId" = ${userId}
         AND room_member."archivedAt" IS NULL
         AND room_member."blockedAt" IS NULL
       GROUP BY room_member."roomId"`;
-    const unreadByRoom = new Map<
-      string,
-      (typeof unreadSummaries)[number]
-    >(
+    const unreadByRoom = new Map<string, (typeof unreadSummaries)[number]>(
       unreadSummaries.map(
         (summary): [string, (typeof unreadSummaries)[number]] => [
           summary.roomId,
@@ -205,7 +233,11 @@ export class ChatService {
       cursor = target;
     }
     const messages = await this.prisma.chatMessage.findMany({
-      where: { roomId },
+      where: {
+        roomId,
+        // Administrators see messages a member removed from their own view.
+        ...(isStaffRole(role) ? {} : { hiddenFor: { none: { userId } } }),
+      },
       include: CHAT_MESSAGE_INCLUDE,
       orderBy: isAfterCursor
         ? [{ createdAt: 'asc' }, { id: 'asc' }]
@@ -224,13 +256,86 @@ export class ChatService {
     };
   }
 
-  async postText(userId: string, role: UserRole, roomId: string, text: string) {
+  async postText(
+    userId: string,
+    role: UserRole,
+    roomId: string,
+    text: string,
+    replyToMessageId?: string,
+  ) {
     const body = text.trim();
     if (!body || body.length > 4_000) {
       throw new BadRequestException(
         'Text messages must contain 1 to 4000 characters.',
       );
     }
+    return this.postContent(
+      userId,
+      role,
+      roomId,
+      {
+        type: isStaffRole(role) ? ChatMessageType.SYSTEM : ChatMessageType.TEXT,
+        text: body,
+      },
+      replyToMessageId,
+    );
+  }
+
+  /** Shares a place. `text` keeps it readable where the type is unknown. */
+  async postLocation(
+    userId: string,
+    role: UserRole,
+    roomId: string,
+    dto: PostChatLocationDto,
+  ) {
+    const { latitude, longitude } = dto;
+    const name = dto.name || null;
+    const address = dto.address || null;
+    const link = `https://www.google.com/maps/search/?api=1&query=${latitude},${longitude}`;
+    return this.postContent(
+      userId,
+      role,
+      roomId,
+      {
+        type: ChatMessageType.LOCATION,
+        text: [name, address, link].filter(Boolean).join('\n'),
+        payload: { latitude, longitude, name, address },
+      },
+      dto.replyToMessageId,
+    );
+  }
+
+  /** Shares a person from the sender's address book. */
+  async postContact(
+    userId: string,
+    role: UserRole,
+    roomId: string,
+    dto: PostChatContactDto,
+  ) {
+    const phoneNumbers = dto.phoneNumbers.map((number) => number.trim());
+    return this.postContent(
+      userId,
+      role,
+      roomId,
+      {
+        type: ChatMessageType.CONTACT,
+        text: [dto.name, ...phoneNumbers].join('\n'),
+        payload: { name: dto.name, phoneNumbers },
+      },
+      dto.replyToMessageId,
+    );
+  }
+
+  private async postContent(
+    userId: string,
+    role: UserRole,
+    roomId: string,
+    content: Pick<
+      Prisma.ChatMessageUncheckedCreateInput,
+      'type' | 'text' | 'payload'
+    >,
+    replyToMessageId?: string,
+  ) {
     const message = await this.prisma.$transaction(async (tx) => {
       await this.lockRoomJob(tx, roomId);
       const room = await this.findRoomWith(tx, roomId);
@@ -240,10 +345,8 @@ export class ChatService {
           roomId,
           senderId: userId,
           senderRole: this.senderRole(role),
-          type: isStaffRole(role)
-            ? ChatMessageType.SYSTEM
-            : ChatMessageType.TEXT,
-          text: body,
+          ...content,
+          ...(await this.replyTarget(tx, roomId, userId, replyToMessageId)),
         },
         include: CHAT_MESSAGE_INCLUDE,
       });
@@ -274,6 +377,30 @@ export class ChatService {
     return response;
   }
 
+  /** The answered message must be in the same room and still visible. */
+  private async replyTarget(
+    tx: Prisma.TransactionClient,
+    roomId: string,
+    userId: string,
+    messageId?: string,
+  ): Promise<{ replyToId?: string }> {
+    if (!messageId) return {};
+    const target = await tx.chatMessage.findFirst({
+      where: {
+        id: messageId,
+        roomId,
+        isTombstone: false,
+        blockedAt: null,
+        hiddenFor: { none: { userId } },
+      },
+      select: { id: true },
+    });
+    if (!target) {
+      throw new NotFoundException('The message you are answering is gone.');
+    }
+    return { replyToId: target.id };
+  }
+
   async postMedia(
     userId: string,
     role: UserRole,
@@ -281,12 +408,17 @@ export class ChatService {
     type: ChatMessageType,
     upload: ChatUpload,
     durationSeconds?: number,
+    replyToMessageId?: string,
   ) {
     const room = await this.findRoom(roomId);
     await this.assertCanWrite(room, userId, role);
-    const validated = validateChatUpload(upload, type, durationSeconds);
+    const validated = await this.converter.prepare(
+      upload,
+      validateChatUpload(upload, type, durationSeconds),
+      type,
+    );
     const objectKey = `chat/${roomId}/${randomUUID()}.${validated.extension}`;
-    await this.storage.put(objectKey, upload.buffer, validated.mimeType);
+    await this.storage.put(objectKey, validated.buffer, validated.mimeType);
     let message: ChatMessageDetails;
     try {
       message = await this.prisma.$transaction(async (tx) => {
@@ -301,9 +433,11 @@ export class ChatService {
             type,
             objectKey,
             mimeType: validated.mimeType,
-            originalFileName: safeChatFileName(upload.originalname),
+            originalFileName: safeChatFileName(validated.fileName),
             sizeBytes: validated.sizeBytes,
             durationSeconds: validated.durationSeconds,
+            waveform: validated.waveform,
+            ...(await this.replyTarget(tx, roomId, userId, replyToMessageId)),
           },
           include: CHAT_MESSAGE_INCLUDE,
         });
@@ -421,11 +555,116 @@ export class ChatService {
           data: incoming.map(({ id }) => ({ messageId: id, userId, readAt })),
           skipDuplicates: true,
         });
+        // Older apps do not report delivery, but a seen message has arrived.
+        await tx.chatMessage.updateMany({
+          where: {
+            id: { in: incoming.map(({ id }) => id) },
+            deliveredAt: null,
+          },
+          data: { deliveredAt: readAt },
+        });
       }
       return { userId, messageId, readAt, count: incoming.length };
     });
     this.realtime.publish(roomId, 'chat:message:read', marked);
     return marked;
+  }
+
+  /** The member's device received every message up to this one. */
+  async markDelivered(
+    userId: string,
+    role: UserRole,
+    roomId: string,
+    messageId: string,
+  ) {
+    if (isStaffRole(role)) {
+      throw new ForbiddenException(
+        'Administrators cannot create member delivery receipts.',
+      );
+    }
+    const room = await this.findRoom(roomId);
+    await this.assertCanRead(room, userId, role);
+    const target = await this.prisma.chatMessage.findFirst({
+      where: { id: messageId, roomId },
+      select: { createdAt: true },
+    });
+    if (!target) throw new NotFoundException('Chat message not found.');
+    const deliveredAt = new Date();
+    const { count } = await this.prisma.chatMessage.updateMany({
+      where: {
+        roomId,
+        senderId: { not: userId },
+        createdAt: { lte: target.createdAt },
+        deliveredAt: null,
+      },
+      data: { deliveredAt },
+    });
+    const receipt = { roomId, userId, messageId, deliveredAt, count };
+    if (count) this.realtime.publish(roomId, 'chat:message:delivered', receipt);
+    return receipt;
+  }
+
+  /** Sets the member's reaction to a message, or removes it with `null`. */
+  async react(
+    userId: string,
+    role: UserRole,
+    roomId: string,
+    messageId: string,
+    emoji: string | null,
+  ) {
+    const room = await this.findRoom(roomId);
+    await this.assertCanWrite(room, userId, role);
+    const current = await this.prisma.chatMessage.findFirst({
+      where: {
+        id: messageId,
+        roomId,
+        isTombstone: false,
+        blockedAt: null,
+        type: { not: ChatMessageType.SYSTEM },
+      },
+      select: { id: true },
+    });
+    if (!current) throw new NotFoundException('Chat message not found.');
+    if (emoji) {
+      await this.prisma.chatMessageReaction.upsert({
+        where: { messageId_userId: { messageId, userId } },
+        create: { messageId, userId, emoji },
+        update: { emoji },
+      });
+    } else {
+      await this.prisma.chatMessageReaction.deleteMany({
+        where: { messageId, userId },
+      });
+    }
+    const message = await this.prisma.chatMessage.findUniqueOrThrow({
+      where: { id: messageId },
+      include: CHAT_MESSAGE_INCLUDE,
+    });
+    const response = await this.messageResponse(message, userId);
+    this.realtime.publish(roomId, 'chat:message:updated', response);
+    return response;
+  }
+
+  /** Removes a message from this member's view only. */
+  async hideMessage(
+    userId: string,
+    role: UserRole,
+    roomId: string,
+    messageId: string,
+  ) {
+    const room = await this.findRoom(roomId);
+    await this.assertCanRead(room, userId, role);
+    const message = await this.prisma.chatMessage.findFirst({
+      where: { id: messageId, roomId },
+      select: { id: true },
+    });
+    if (!message) throw new NotFoundException('Chat message not found.');
+    await this.prisma.chatMessageHidden.upsert({
+      where: { messageId_userId: { messageId, userId } },
+      create: { messageId, userId },
+      update: {},
+    });
+    return { roomId, messageId, hidden: true };
   }
 
   async editText(
@@ -455,9 +694,9 @@ export class ChatService {
           'Only your visible text messages can be edited.',
         );
       }
-      if (current.reads.some((receipt) => receipt.userId !== userId)) {
+      if (Date.now() - current.createdAt.getTime() > CHAT_EDIT_WINDOW_MS) {
         throw new ConflictException(
-          'A message cannot be edited after it is seen.',
+          'A message can be edited for 15 minutes after it is sent.',
         );
       }
       const updated = await tx.chatMessage.update({
@@ -518,6 +757,8 @@ export class ChatService {
           originalFileName: null,
           sizeBytes: null,
           durationSeconds: null,
+          waveform: [],
+          payload: Prisma.DbNull,
           deletedAt: new Date(),
           deletedById: userId,
           isTombstone: true,
@@ -602,6 +843,8 @@ export class ChatService {
           originalFileName: null,
           sizeBytes: null,
           durationSeconds: null,
+          waveform: [],
+          payload: Prisma.DbNull,
           deletedAt: new Date(),
           deletedById: adminId,
           isTombstone: true,
@@ -1031,6 +1274,11 @@ export class ChatService {
       mimeType: hidden ? null : message.mimeType,
       sizeBytes: hidden ? null : message.sizeBytes,
       durationSeconds: hidden ? null : message.durationSeconds,
+      waveform: hidden ? [] : message.waveform,
+      payload: hidden ? null : message.payload,
+      replyTo: hidden ? null : this.replyResponse(message.replyTo),
+      reactions: hidden ? [] : message.reactions,
+      deliveredAt: message.deliveredAt,
       downloadUrl,
       downloadPath:
         !hidden && message.objectKey
@@ -1053,6 +1301,21 @@ export class ChatService {
       readByViewer: message.reads.some(
         (receipt) => receipt.userId === viewerId,
       ),
+    };
+  }
+
+  /** What a message answers, short enough to show above it. */
+  private replyResponse(target: ChatMessageDetails['replyTo']) {
+    if (!target) return null;
+    const hidden = target.isTombstone || Boolean(target.blockedAt);
+    return {
+      id: target.id,
+      senderId: target.senderId,
+      senderRole: target.senderRole,
+      type: target.type,
+      text: hidden ? null : (target.text?.slice(0, 200) ?? null),
+      fileName: hidden ? null : target.originalFileName,
+      isHidden: hidden,
     };
   }
 

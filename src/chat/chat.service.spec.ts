@@ -10,6 +10,7 @@ import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../database/prisma.service';
 import { JobsService } from '../jobs/jobs.service';
 import { StorageService } from '../storage/storage.service';
+import { ChatMediaConverter } from './chat-media-converter.service';
 import { ChatRealtimeService } from './chat-realtime.service';
 import { ChatService } from './chat.service';
 
@@ -96,6 +97,12 @@ function makeMessage(overrides: Record<string, unknown> = {}) {
     createdAt: now,
     updatedAt: now,
     reads: [],
+    reactions: [],
+    replyTo: null,
+    replyToId: null,
+    waveform: [],
+    payload: null,
+    deliveredAt: null,
     ...overrides,
   };
 }
@@ -153,7 +160,11 @@ function createHarness(room = makeRoom()) {
     chatMessage: {
       findMany: jest.fn().mockResolvedValue([createdMessage]),
       findFirst: jest.fn(),
+      findUniqueOrThrow: jest.fn(),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
+    chatMessageReaction: { upsert: jest.fn(), deleteMany: jest.fn() },
+    chatMessageHidden: { upsert: jest.fn() },
   };
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
   const storage = {
@@ -168,6 +179,7 @@ function createHarness(room = makeRoom()) {
     removeUserFromRoom: jest.fn().mockResolvedValue(undefined),
   };
   const permissions = { require: jest.fn().mockResolvedValue({}) };
+  const converter = { prepare: jest.fn() };
   const service = new ChatService(
     prisma as unknown as PrismaService,
     storage as unknown as StorageService,
@@ -175,6 +187,7 @@ function createHarness(room = makeRoom()) {
     jobs as unknown as JobsService,
     realtime as unknown as ChatRealtimeService,
     permissions as never,
+    converter as unknown as ChatMediaConverter,
   );
   return {
     service,
@@ -264,11 +277,9 @@ describe('ChatService', () => {
       jobId,
       'technician',
     );
-    expect(realtime.publish).toHaveBeenCalledWith(
-      roomId,
-      'chat:job:updated',
-      { id: jobId },
-    );
+    expect(realtime.publish).toHaveBeenCalledWith(roomId, 'chat:job:updated', {
+      id: jobId,
+    });
   });
 
   it('checks staff send access before writing, and rechecks media read access', async () => {
@@ -383,22 +394,122 @@ describe('ChatService', () => {
     expect(tx.chatMessage.create).not.toHaveBeenCalled();
   });
 
-  it('does not allow a sender to edit a message after the recipient reads it', async () => {
+  it('lets a sender correct a seen message for 15 minutes, not longer', async () => {
+    const seen = [{ userId: technicianUserId, readAt: now }];
     const { service, tx } = createHarness();
-    tx.chatMessage.findFirst.mockResolvedValue(
-      makeMessage({ reads: [{ userId: technicianUserId, readAt: now }] }),
-    );
-
-    await expect(
+    const edit = () =>
       service.editText(
         ownerId,
         UserRole.CUSTOMER,
         roomId,
         'message-1',
         'Updated',
-      ),
-    ).rejects.toThrow('A message cannot be edited after it is seen.');
+      );
+    tx.chatMessage.findFirst.mockResolvedValue(
+      makeMessage({ reads: seen, createdAt: new Date() }),
+    );
+    tx.chatMessage.update.mockResolvedValue(
+      makeMessage({ reads: seen, text: 'Updated' }),
+    );
+    await expect(edit()).resolves.toMatchObject({ text: 'Updated' });
+
+    tx.chatMessage.update.mockClear();
+    tx.chatMessage.findFirst.mockResolvedValue(
+      makeMessage({ createdAt: new Date(Date.now() - 16 * 60_000) }),
+    );
+    await expect(edit()).rejects.toThrow('for 15 minutes');
     expect(tx.chatMessage.update).not.toHaveBeenCalled();
+  });
+
+  it('answers a message of the same room and shows it above the reply', async () => {
+    const { service, tx } = createHarness();
+    tx.chatMessage.findFirst.mockResolvedValueOnce({ id: 'message-0' });
+    tx.chatMessage.create.mockResolvedValue(
+      makeMessage({
+        replyTo: {
+          id: 'message-0',
+          senderId: technicianUserId,
+          senderRole: ChatSenderRole.TECHNICIAN,
+          type: ChatMessageType.TEXT,
+          text: 'Which floor?',
+          originalFileName: null,
+          isTombstone: false,
+          blockedAt: null,
+        },
+      }),
+    );
+    await expect(
+      service.postText(ownerId, UserRole.CUSTOMER, roomId, '3', 'message-0'),
+    ).resolves.toMatchObject({
+      replyTo: { id: 'message-0', text: 'Which floor?', isHidden: false },
+    });
+    expect(tx.chatMessage.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ replyToId: 'message-0' }),
+      }),
+    );
+
+    tx.chatMessage.findFirst.mockResolvedValueOnce(null);
+    await expect(
+      service.postText(ownerId, UserRole.CUSTOMER, roomId, '3', 'elsewhere'),
+    ).rejects.toThrow('gone');
+  });
+
+  it('tells the sender when their messages reach the other device, once', async () => {
+    const { service, prisma, realtime } = createHarness();
+    prisma.chatMessage.findFirst.mockResolvedValue({ createdAt: now });
+    await service.markDelivered(
+      technicianUserId,
+      UserRole.TECHNICIAN,
+      roomId,
+      'message-1',
+    );
+    expect(prisma.chatMessage.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          senderId: { not: technicianUserId },
+          deliveredAt: null,
+        }),
+      }),
+    );
+    expect(realtime.publish).toHaveBeenCalledWith(
+      roomId,
+      'chat:message:delivered',
+      expect.objectContaining({ messageId: 'message-1' }),
+    );
+    realtime.publish.mockClear();
+    prisma.chatMessage.updateMany.mockResolvedValue({ count: 0 });
+    await service.markDelivered(
+      technicianUserId,
+      UserRole.TECHNICIAN,
+      roomId,
+      'message-1',
+    );
+    expect(realtime.publish).not.toHaveBeenCalled();
+  });
+
+  it('shares a place and a contact with text for older apps', async () => {
+    const { service, tx } = createHarness();
+    await service.postLocation(ownerId, UserRole.CUSTOMER, roomId, {
+      latitude: -1.95,
+      longitude: 30.06,
+      name: 'Home',
+    });
+    await service.postContact(ownerId, UserRole.CUSTOMER, roomId, {
+      name: 'Aline',
+      phoneNumbers: ['+250 788 000 000 '],
+    });
+    const sent = tx.chatMessage.create.mock.calls.map(([call]) => call.data);
+    expect(sent[0]).toMatchObject({
+      type: ChatMessageType.LOCATION,
+      payload: { latitude: -1.95, longitude: 30.06, name: 'Home' },
+      text: expect.stringContaining('query=-1.95,30.06'),
+    });
+    expect(sent[1]).toMatchObject({
+      type: ChatMessageType.CONTACT,
+      payload: { name: 'Aline', phoneNumbers: ['+250 788 000 000'] },
+      text: 'Aline\n+250 788 000 000',
+    });
   });
 
   it('does not let administrator inspection create a member read receipt', async () => {

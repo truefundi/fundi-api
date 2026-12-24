@@ -8,6 +8,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   Query,
   UploadedFile,
   UseInterceptors,
@@ -30,6 +31,11 @@ import {
   ListChatMessagesDto,
   UpdateChatTextMessageDto,
 } from './dto/list-chat-messages.dto';
+import {
+  ChatReactionDto,
+  PostChatContactDto,
+  PostChatLocationDto,
+} from './dto/chat-message-extras.dto';
 import { PostChatMediaDto } from './dto/post-chat-media.dto';
 import { ChatReadDto } from './dto/chat-read.dto';
 import { ChatUpload } from './chat-media.util';
@@ -76,7 +82,33 @@ export class ChatController {
     @Param('roomId', ParseUUIDPipe) roomId: string,
     @Body() dto: CreateChatTextMessageDto,
   ) {
-    return this.chat.postText(user.id, user.role, roomId, dto.text);
+    return this.chat.postText(
+      user.id,
+      user.role,
+      roomId,
+      dto.text,
+      dto.replyToMessageId,
+    );
+  }
+
+  @Post('rooms/:roomId/messages/location')
+  @ApiOperation({ summary: 'Share a place' })
+  postLocation(
+    @CurrentUser() user: AuthUser,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Body() dto: PostChatLocationDto,
+  ) {
+    return this.chat.postLocation(user.id, user.role, roomId, dto);
+  }
+
+  @Post('rooms/:roomId/messages/contact')
+  @ApiOperation({ summary: 'Share a contact' })
+  postContact(
+    @CurrentUser() user: AuthUser,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Body() dto: PostChatContactDto,
+  ) {
+    return this.chat.postContact(user.id, user.role, roomId, dto);
   }
 
   @Post('rooms/:roomId/messages/media')
@@ -86,7 +118,7 @@ export class ChatController {
       limits: {
         files: 1,
         fileSize: CHAT_VIDEO_MAX_BYTES,
-        fields: 2,
+        fields: 3,
         fieldSize: 1000,
       },
     }),
@@ -105,6 +137,7 @@ export class ChatController {
           enum: ['VOICE_NOTE', 'FILE', 'IMAGE', 'VIDEO'],
         },
         durationSeconds: { type: 'number', maximum: 300 },
+        replyToMessageId: { type: 'string', format: 'uuid' },
         file: { type: 'string', format: 'binary' },
       },
     },
@@ -125,6 +158,7 @@ export class ChatController {
       dto.type,
       file,
       dto.durationSeconds,
+      dto.replyToMessageId,
     );
   }
 
@@ -146,6 +180,47 @@ export class ChatController {
     @Body() dto: ChatReadDto,
   ) {
     return this.chat.markRead(user.id, user.role, roomId, dto.messageId);
+  }
+
+  @Post('rooms/:roomId/delivered')
+  @ApiOperation({ summary: 'Report that messages reached this device' })
+  markDelivered(
+    @CurrentUser() user: AuthUser,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Body() dto: ChatReadDto,
+  ) {
+    return this.chat.markDelivered(user.id, user.role, roomId, dto.messageId);
+  }
+
+  @Put('rooms/:roomId/messages/:messageId/reaction')
+  @ApiOperation({ summary: 'React to a message with one emoji' })
+  react(
+    @CurrentUser() user: AuthUser,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Param('messageId', ParseUUIDPipe) messageId: string,
+    @Body() dto: ChatReactionDto,
+  ) {
+    return this.chat.react(user.id, user.role, roomId, messageId, dto.emoji);
+  }
+
+  @Delete('rooms/:roomId/messages/:messageId/reaction')
+  @ApiOperation({ summary: 'Remove your reaction' })
+  removeReaction(
+    @CurrentUser() user: AuthUser,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Param('messageId', ParseUUIDPipe) messageId: string,
+  ) {
+    return this.chat.react(user.id, user.role, roomId, messageId, null);
+  }
+
+  @Post('rooms/:roomId/messages/:messageId/hide')
+  @ApiOperation({ summary: 'Delete a message for yourself only' })
+  hideMessage(
+    @CurrentUser() user: AuthUser,
+    @Param('roomId', ParseUUIDPipe) roomId: string,
+    @Param('messageId', ParseUUIDPipe) messageId: string,
+  ) {
+    return this.chat.hideMessage(user.id, user.role, roomId, messageId);
   }
 
   @Patch('rooms/:roomId/messages/:messageId')

@@ -76,6 +76,7 @@ describe('Live realtime authorization', () => {
       'SUPPORT',
       body.roomId,
       'hello',
+      undefined,
     );
     permissions.require.mockRejectedValue(new ForbiddenException());
     await expect(gateway.sendMessage(client, body)).rejects.toThrow();

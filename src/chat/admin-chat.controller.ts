@@ -92,7 +92,7 @@ export class AdminChatController {
       limits: {
         files: 1,
         fileSize: CHAT_VIDEO_MAX_BYTES,
-        fields: 2,
+        fields: 3,
         fieldSize: 1000,
       },
     }),
@@ -128,6 +128,7 @@ export class AdminChatController {
       dto.type,
       file,
       dto.durationSeconds,
+      dto.replyToMessageId,
     );
   }
 

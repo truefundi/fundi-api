@@ -67,6 +67,17 @@ export class ConversationsController {
     return this.conversations.get(user.id, conversationId);
   }
 
+  @Post(':conversationId/read')
+  @ApiOperation({
+    summary: 'Mark the price offers as seen (participants only)',
+  })
+  markRead(
+    @CurrentUser() user: AuthUser,
+    @Param('conversationId', ParseUUIDPipe) conversationId: string,
+  ) {
+    return this.conversations.markRead(user.id, conversationId);
+  }
+
   @Post(':conversationId/job-request/accept')
   @Auth(UserRole.TECHNICIAN)
   @ApiOperation({

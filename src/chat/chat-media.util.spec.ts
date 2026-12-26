@@ -42,30 +42,76 @@ function webmWithDuration(seconds: number): Buffer {
 }
 
 describe('chat media validation', () => {
-  it('detects an image signature and checks the declared MIME and extension', () => {
-    const upload = {
-      originalname: 'picture.png',
-      mimetype: 'image/png',
-      buffer: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-    };
-
-    expect(validateChatUpload(upload, ChatMessageType.IMAGE)).toMatchObject({
-      mimeType: 'image/png',
-      extension: 'png',
-      sizeBytes: 8,
-    });
+  it('names a file after its content, whatever the phone called it', () => {
+    const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    for (const [originalname, mimetype] of [
+      ['picture.png', 'image/png'],
+      ['IMG_1.HEIC', 'image/heic'],
+      ['photo', 'image/jpg'],
+    ]) {
+      expect(
+        validateChatUpload(
+          { originalname, mimetype, buffer: png },
+          ChatMessageType.IMAGE,
+        ),
+      ).toMatchObject({
+        mimeType: 'image/png',
+        extension: 'png',
+        sizeBytes: 8,
+        fileName: `${originalname.split('.')[0]}.png`,
+        convert: null,
+      });
+    }
     expect(() =>
       validateChatUpload(
-        { ...upload, originalname: 'picture.pdf' },
+        {
+          originalname: 'picture.png',
+          mimetype: 'image/png',
+          buffer: Buffer.from('<html>not a picture</html>'),
+        },
         ChatMessageType.IMAGE,
       ),
     ).toThrow(BadRequestException);
-    expect(() =>
-      validateChatUpload(
-        { ...upload, mimetype: 'image/jpeg' },
-        ChatMessageType.IMAGE,
-      ),
-    ).toThrow('does not match the detected image/png');
+  });
+
+  it('accepts an iPhone voice note under any of the names for M4A', () => {
+    const buffer = Buffer.concat([
+      box('ftyp', Buffer.from('M4A \0\0\0\0')),
+      Buffer.from('mp4a'),
+    ]);
+    for (const mimetype of ['audio/x-m4a', 'audio/m4a', 'audio/mp4', '']) {
+      expect(
+        validateChatUpload(
+          { originalname: 'voice.m4a', mimetype, buffer },
+          ChatMessageType.VOICE_NOTE,
+        ),
+      ).toMatchObject({
+        mimeType: 'audio/mp4',
+        extension: 'm4a',
+        convert: null,
+      });
+    }
+  });
+
+  it('marks audio phones cannot play for conversion', () => {
+    for (const [bytes, format] of [
+      ['#!AMR\n', 'amr'],
+      ['caff\0\x01', 'caf'],
+      ['fLaC\0\0', 'flac'],
+      ['OggS\0\0', 'ogg'],
+      ['\xff\xf1\x50\x80', 'aac'],
+    ]) {
+      expect(
+        validateChatUpload(
+          {
+            originalname: 'note.bin',
+            mimetype: 'application/octet-stream',
+            buffer: Buffer.from(bytes, 'latin1'),
+          },
+          ChatMessageType.VOICE_NOTE,
+        ).convert,
+      ).toMatchObject({ inputFormat: format, to: 'm4a' });
+    }
   });
 
   it('accepts a Word document only when the file has a DOCX signature', () => {
@@ -89,7 +135,7 @@ describe('chat media validation', () => {
         { ...upload, buffer: Buffer.from('not a document') },
         ChatMessageType.FILE,
       ),
-    ).toThrow('valid PDF, Word DOC, or Word DOCX');
+    ).toThrow('Documents must be PDF');
   });
 
   it('measures MP4 and WebM durations and rejects long videos', () => {

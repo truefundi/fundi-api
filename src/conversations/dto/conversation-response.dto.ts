@@ -40,7 +40,10 @@ export class ConversationResponseDto {
   @ApiProperty({ example: 'a497ee8b-205a-4f5c-9e8a-6352f2207bd4' })
   jobId!: string;
 
-  @ApiProperty({ enum: Object.values(ConversationStatus), example: 'NEGOTIATING' })
+  @ApiProperty({
+    enum: Object.values(ConversationStatus),
+    example: 'NEGOTIATING',
+  })
   status!: ConversationStatus;
 
   @ApiProperty({ example: 'RWF' })
@@ -49,7 +52,8 @@ export class ConversationResponseDto {
   @ApiProperty({
     nullable: true,
     example: 25000,
-    description: 'The price the two sides agreed on, set when status is AGREED.',
+    description:
+      'The price the two sides agreed on, set when status is AGREED.',
   })
   agreedAmount!: number | null;
 
@@ -70,6 +74,24 @@ export class ConversationResponseDto {
 
   @ApiProperty({ nullable: true, example: null })
   closedAt!: Date | null;
+
+  @ApiProperty({
+    nullable: true,
+    description: 'When the customer last looked.',
+  })
+  customerReadAt!: Date | null;
+
+  @ApiProperty({
+    nullable: true,
+    description: 'When the technician last looked.',
+  })
+  technicianReadAt!: Date | null;
+
+  @ApiProperty({
+    example: 1,
+    description: 'Offers and notes from the other side not seen by the caller.',
+  })
+  unreadCount!: number;
 
   @ApiProperty({ type: ConversationRequestDto })
   request!: ConversationRequestDto;

@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AuditModule } from '../audit/audit.module';
+import { ChatRealtimeModule } from '../chat/chat-realtime.module';
 import { DatabaseModule } from '../database/database.module';
 import { JobsModule } from '../jobs/jobs.module';
 import { NotificationsModule } from '../notifications/notifications.module';
@@ -12,7 +13,13 @@ import { ConversationsService } from './conversations.service';
 // once a price is agreed or the negotiation ends. Job-core keeps ownership of
 // the job lifecycle; declining a request delegates back to it.
 @Module({
-  imports: [DatabaseModule, AuditModule, JobsModule, NotificationsModule],
+  imports: [
+    DatabaseModule,
+    AuditModule,
+    JobsModule,
+    NotificationsModule,
+    ChatRealtimeModule,
+  ],
   controllers: [ConversationsController, AdminConversationsController],
   providers: [ConversationsService],
   exports: [ConversationsService],

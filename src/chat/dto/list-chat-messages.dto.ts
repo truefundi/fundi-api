@@ -14,6 +14,7 @@ import {
   CHAT_PAGE_SIZE_MAX,
   CHAT_TEXT_MAX_LENGTH,
 } from '../chat.constants';
+import { ChatReplyDto } from './chat-message-extras.dto';
 
 export class ListChatMessagesDto {
   @IsOptional()
@@ -32,7 +33,7 @@ export class ListChatMessagesDto {
   afterMessageId?: string;
 }
 
-export class CreateChatTextMessageDto {
+export class CreateChatTextMessageDto extends ChatReplyDto {
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @MinLength(1)

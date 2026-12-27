@@ -5,6 +5,7 @@ allowBuilds:
   '@scarf/scarf': false
   bcrypt: true
   esbuild: true
+  ffmpeg-static: true
   msgpackr-extract: false
   prisma: true
   protobufjs: false

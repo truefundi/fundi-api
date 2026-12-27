@@ -1,10 +1,8 @@
 import { ChatMessageType } from '@prisma/client';
 import { Type } from 'class-transformer';
 import { IsIn, IsNumber, IsOptional, Max, Min } from 'class-validator';
-import {
-  CHAT_VIDEO_MAX_SECONDS,
-  CHAT_VOICE_MAX_SECONDS,
-} from '../chat.constants';
+import { CHAT_VOICE_MAX_SECONDS } from '../chat.constants';
+import { ChatReplyDto } from './chat-message-extras.dto';
 
 const CHAT_MEDIA_TYPES = [
   ChatMessageType.VOICE_NOTE,
@@ -13,7 +11,7 @@ const CHAT_MEDIA_TYPES = [
   ChatMessageType.VIDEO,
 ];
 
-export class PostChatMediaDto {
+export class PostChatMediaDto extends ChatReplyDto {
   @IsIn(CHAT_MEDIA_TYPES)
   type!: ChatMessageType;
 

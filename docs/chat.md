@@ -181,6 +181,15 @@ Member block/unblock and message block/unblock use `{"blocked":true,"reason":"..
 Admins may send to disabled rooms. A completed room cannot be re-enabled.
 Administrative message deletion and moderation are audited.
 
+## Phone alerts
+
+Every message sent by a member or an administrator is also pushed to the
+phones of the other room members, except blocked or archived ones. The push
+carries `type: CONVERSATION_MESSAGE`, `jobId`, `roomId` and `messageId`, and
+adds nothing to `/notifications`. Shared contacts and places are named without
+their details, because an alert can show on a locked screen. Automatic work
+status notes are not pushed here; the job already sends its own notification.
+
 ## Realtime Socket.IO
 
 Connect to the Socket.IO namespace `{{baseUrl}}/chat` with the same access

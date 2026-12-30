@@ -9,6 +9,7 @@ import {
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../database/prisma.service';
 import { JobsService } from '../jobs/jobs.service';
+import { PushService } from '../notifications/push.service';
 import { StorageService } from '../storage/storage.service';
 import { ChatMediaConverter } from './chat-media-converter.service';
 import { ChatRealtimeService } from './chat-realtime.service';
@@ -180,6 +181,7 @@ function createHarness(room = makeRoom()) {
   };
   const permissions = { require: jest.fn().mockResolvedValue({}) };
   const converter = { prepare: jest.fn() };
+  const push = { sendToUser: jest.fn().mockResolvedValue(undefined) };
   const service = new ChatService(
     prisma as unknown as PrismaService,
     storage as unknown as StorageService,
@@ -188,6 +190,7 @@ function createHarness(room = makeRoom()) {
     realtime as unknown as ChatRealtimeService,
     permissions as never,
     converter as unknown as ChatMediaConverter,
+    push as unknown as PushService,
   );
   return {
     service,
@@ -199,6 +202,7 @@ function createHarness(room = makeRoom()) {
     realtime,
     createdMessage,
     permissions,
+    push,
   };
 }
 
@@ -331,6 +335,41 @@ describe('ChatService', () => {
       'chat:message:new',
       expect.objectContaining({ id: 'message-1' }),
     );
+  });
+
+  it('alerts the phone of the other member, not the sender', async () => {
+    const { service, push } = createHarness();
+    await service.postText(ownerId, UserRole.CUSTOMER, roomId, 'Hello');
+
+    expect(push.sendToUser).toHaveBeenCalledTimes(1);
+    expect(push.sendToUser).toHaveBeenCalledWith(technicianUserId, {
+      title: 'Customer',
+      body: 'Hello technician',
+      data: {
+        type: 'CONVERSATION_MESSAGE',
+        jobId,
+        roomId,
+        messageId: 'message-1',
+      },
+    });
+  });
+
+  it('does not alert members who are blocked from the chat', async () => {
+    const room = makeRoom();
+    room.members[1].blockedAt = now as never;
+    const { service, push } = createHarness(room);
+    await service.postText(ownerId, UserRole.CUSTOMER, roomId, 'Hello');
+    expect(push.sendToUser).not.toHaveBeenCalled();
+  });
+
+  it('does not alert anyone when the message is refused', async () => {
+    const { service, push } = createHarness(
+      makeRoom({ status: ChatRoomStatus.DISABLED }),
+    );
+    await expect(
+      service.postText(ownerId, UserRole.CUSTOMER, roomId, 'Hello'),
+    ).rejects.toThrow();
+    expect(push.sendToUser).not.toHaveBeenCalled();
   });
 
   it('labels administrative replies so participants can identify the sender', async () => {

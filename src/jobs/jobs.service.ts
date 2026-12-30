@@ -3417,7 +3417,9 @@ export class JobsService {
       });
       if (!job) throw new NotFoundException('Assigned job not found.');
       if (job.repairQuoteStatus !== JobApprovalStatus.PENDING) {
-        throw new ConflictException('There is no repair quote awaiting a response.');
+        throw new ConflictException(
+          'There is no repair quote awaiting a response.',
+        );
       }
       const status = dto.approved
         ? JobApprovalStatus.APPROVED
@@ -3596,7 +3598,9 @@ export class JobsService {
         where: {
           id: jobId,
           customerId: userId,
-          status: { in: [JobStatus.ASSIGNED, JobStatus.PAUSED, JobStatus.COMPLETED] },
+          status: {
+            in: [JobStatus.ASSIGNED, JobStatus.PAUSED, JobStatus.COMPLETED],
+          },
         },
       });
       if (!job) throw new NotFoundException('Assigned job not found.');
@@ -4108,7 +4112,8 @@ export class JobsService {
     jobId: string,
     mediaId: string,
   ) {
-    if (isStaffRole(role)) await this.permissions.require(userId, ['jobs.view']);
+    if (isStaffRole(role))
+      await this.permissions.require(userId, ['jobs.view']);
     const job = await this.prisma.job.findUnique({
       where: { id: jobId },
       select: {
@@ -4461,6 +4466,21 @@ export class JobsService {
       customer: offer.job.customer,
       requestType: JobRequestType.SOS,
     });
+    await this.notifications
+      .create({
+        userId: offer.technician.userId,
+        type: NotificationType.JOB_OFFER,
+        title: 'New SOS request',
+        body: `A client needs urgent help. You have ${SOS_JOB_OFFER_RESPONSE_SECONDS} seconds to answer.`,
+        data: {
+          offerId: offer.id,
+          jobId: offer.jobId,
+          dedupeKey: `job-offer:${offer.id}`,
+        },
+        // Pointless once the request has moved on to the next technician.
+        pushTtlSeconds: SOS_JOB_OFFER_RESPONSE_SECONDS,
+      })
+      .catch(() => undefined);
   }
 
   private async findMatches(
@@ -4599,9 +4619,7 @@ export class JobsService {
     const locationTerms = [
       ...new Set([
         input.locationAddress.trim(),
-        ...input.locationAddress
-          .split(/[,\n]/u)
-          .map((term) => term.trim()),
+        ...input.locationAddress.split(/[,\n]/u).map((term) => term.trim()),
         ...input.locationAddress
           .split(/[\s,.\n]+/u)
           .filter(
@@ -5087,7 +5105,8 @@ export class JobsService {
   }
 
   private jsonObject(value: Prisma.JsonValue | null): Prisma.JsonObject | null {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+      return null;
     return value;
   }
 

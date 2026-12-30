@@ -160,8 +160,8 @@ instructions, then use the existing external-payment flow:
 
 1. Customer pays externally.
 2. Customer submits `POST /payments/claims` with the amount, service, request
-   type, `paymentMethod`, and the phone number used to make the payment in
-   `paymentNumber`.
+   type, `paymentMethod`, the payer's name in `payerName`, and optionally a
+   `screenshot` file (multipart).
 3. Claim remains `PENDING`, with **no booking payment**, until verified.
 4. Admin checks the transfer, then calls
    `PATCH /admin/payment-claims/:claimId/review` with `APPROVED` or `REJECTED`.

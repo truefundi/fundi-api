@@ -1718,7 +1718,8 @@ export class TechniciansService {
       };
     }
 
-    // ─── Authenticated non-owner: contact visible, payment hidden
+    // ─── Authenticated non-owner: contact and payment hidden. Clients get the
+    // technician's number from their job once both sides confirm the deal.
     if (viewer === 'authenticated') {
       return {
         id: profile.id,
@@ -1726,8 +1727,8 @@ export class TechniciansService {
           id: profile.user.id,
           fullName: profile.user.fullName,
           role: profile.user.role,
-          phoneNumber: profile.user.phoneNumber,
-          email: profile.user.email,
+          phoneNumber: null,
+          email: null,
           status: profile.user.status,
           createdAt: profile.user.createdAt,
           updatedAt: profile.user.updatedAt,

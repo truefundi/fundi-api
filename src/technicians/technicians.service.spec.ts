@@ -1198,7 +1198,7 @@ describe('TechniciansService', () => {
     expect(result).toHaveProperty('paymentNumber');
   });
 
-  it('redacts payment and omits national ID for authenticated non-owners', async () => {
+  it('redacts contact and payment and omits national ID for authenticated non-owners', async () => {
     const { service, prisma } = createService();
     prisma.technicianProfile.findMany.mockResolvedValue([baseProfile()]);
     const { data } = await service.listAvailable({}, 'authenticated');
@@ -1206,7 +1206,8 @@ describe('TechniciansService', () => {
     expect(result).not.toHaveProperty('nationalIdNumber');
     expect(result.paymentMethod).toBeNull();
     expect(result.paymentNumber).toBeNull();
-    expect(result.user.phoneNumber).toBe('+250788123456');
+    expect(result.user.phoneNumber).toBeNull();
+    expect(result.user.email).toBeNull();
   });
 
   it('redacts contact and payment for anonymous viewers', async () => {

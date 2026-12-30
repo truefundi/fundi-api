@@ -267,15 +267,22 @@ the response is `409` with the provider's current mode. Active admins receive
   "requestType": "NORMAL",
   "amount": 2750,
   "paymentMethod": "MTN",
-  "paymentNumber": "+250788123456"
+  "payerName": "Alice Uwase"
 }
 ```
 
 `requestType` is optional and defaults to `NORMAL`. `paymentMethod` must be
-`MTN`, `AIRTEL`, or `CREDIT_CARD`. `paymentNumber` is the transfer destination
-or payment reference the administrator needs to verify the claim. For card
+an enabled checkout method. Send `payerName` (the name on the account the
+customer paid from), `paymentNumber` (a phone number or payment reference), or
+both; at least one is required. With only a name, `paymentNumber` repeats it. For card
 payments, send a provider transaction reference or token only; never send a
 full card number or security code.
+
+To add a picture of the payment confirmation, send the same fields as
+`multipart/form-data` with a `screenshot` file: JPEG, PNG or WebP, up to 5 MiB.
+Claims return `screenshotUrl`, or `null` without one. It points to
+`GET /api/v1/payments/claims/:claimId/screenshot`, which only the claimant and
+staff with `payments.view` can open.
 
 The response contains the claim `id`, status `PENDING`, the selected service,
 the claimed amount and method/reference, and `pricingDetails`. No

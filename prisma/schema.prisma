@@ -634,25 +634,30 @@ model PaymentTransaction {
 }
 
 model PaymentClaim {
-  id                String             @id @default(uuid())
-  customerId        String
-  serviceCategoryId String
-  requestType       JobRequestType     @default(NORMAL)
-  amount            Int
-  paymentMethod     String
-  paymentNumber     String
-  pricingSnapshot   Json
-  status            PaymentClaimStatus @default(PENDING)
-  reviewNote        String?
-  reviewedById      String?
-  reviewedAt        DateTime?
-  bookingPaymentId  String?            @unique
-  createdAt         DateTime           @default(now())
-  updatedAt         DateTime           @updatedAt
-  customer          User               @relation("PaymentClaimCustomer", fields: [customerId], references: [id], onDelete: Cascade)
-  serviceCategory   ServiceCategory    @relation(fields: [serviceCategoryId], references: [id], onDelete: Restrict)
-  reviewedBy        User?              @relation("PaymentClaimReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
-  bookingPayment    BookingPayment?    @relation(fields: [bookingPaymentId], references: [id], onDelete: SetNull)
+  id                  String             @id @default(uuid())
+  customerId          String
+  serviceCategoryId   String
+  requestType         JobRequestType     @default(NORMAL)
+  amount              Int
+  paymentMethod       String
+  paymentNumber       String
+  /// Name on the account the customer paid from.
+  payerName           String?
+  /// Optional picture of the payment confirmation, in private storage.
+  screenshotObjectKey String?
+  screenshotMimeType  String?
+  pricingSnapshot     Json
+  status              PaymentClaimStatus @default(PENDING)
+  reviewNote          String?
+  reviewedById        String?
+  reviewedAt          DateTime?
+  bookingPaymentId    String?            @unique
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+  customer            User               @relation("PaymentClaimCustomer", fields: [customerId], references: [id], onDelete: Cascade)
+  serviceCategory     ServiceCategory    @relation(fields: [serviceCategoryId], references: [id], onDelete: Restrict)
+  reviewedBy          User?              @relation("PaymentClaimReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  bookingPayment      BookingPayment?    @relation(fields: [bookingPaymentId], references: [id], onDelete: SetNull)
 
   @@index([customerId, createdAt])
   @@index([status, createdAt])

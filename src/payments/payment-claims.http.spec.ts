@@ -30,6 +30,7 @@ describe('Payment claim endpoints (HTTP)', () => {
     getPaymentClaimForAdmin: jest.fn(),
     reviewPaymentClaim: jest.fn(),
     deletePaymentClaim: jest.fn(),
+    downloadClaimScreenshot: jest.fn(),
   };
 
   const testAuthGuard = {
@@ -149,6 +150,8 @@ describe('Payment claim endpoints (HTTP)', () => {
         paymentMethod: 'MTN',
         paymentNumber: '+250788123456',
       }),
+      customerId,
+      undefined,
     );
   });
 
@@ -220,6 +223,53 @@ describe('Payment claim endpoints (HTTP)', () => {
     expect(claimsService.submitPaymentClaim).toHaveBeenCalledWith(
       customerId,
       expect.objectContaining({ paymentMethod: 'BANK_TRANSFER' }),
+      customerId,
+      undefined,
+    );
+  });
+
+  it('accepts a payer name with a screenshot, and requires a name or a number', async () => {
+    const { paymentNumber: _number, ...withoutNumber } = claimBody;
+    await request(app.getHttpServer())
+      .post('/api/v1/payments/claims')
+      .set(asCustomer())
+      .field('serviceCategoryId', claimBody.serviceCategoryId)
+      .field('requestType', 'NORMAL')
+      .field('amount', '1250')
+      .field('paymentMethod', 'MTN')
+      .field('payerName', ' Alice Uwase ')
+      .attach('screenshot', Buffer.from([0xff, 0xd8, 0xff]), 'proof.jpg')
+      .expect(201);
+    expect(claimsService.submitPaymentClaim).toHaveBeenCalledWith(
+      customerId,
+      expect.objectContaining({ amount: 1250, payerName: 'Alice Uwase' }),
+      customerId,
+      expect.objectContaining({ originalname: 'proof.jpg' }),
+    );
+
+    await request(app.getHttpServer())
+      .post('/api/v1/payments/claims')
+      .set(asCustomer())
+      .send(withoutNumber)
+      .expect(400);
+  });
+
+  it('streams a claim screenshot to signed-in callers', async () => {
+    claimsService.downloadClaimScreenshot.mockResolvedValue({
+      buffer: Buffer.from([0xff, 0xd8, 0xff]),
+      mimeType: 'image/jpeg',
+      fileName: 'payment.jpg',
+    });
+    const url = `/api/v1/payments/claims/${claimId}/screenshot`;
+    await request(app.getHttpServer()).get(url).expect(401);
+    await request(app.getHttpServer())
+      .get(url)
+      .set(asAdmin())
+      .expect(200)
+      .expect('Content-Type', 'image/jpeg');
+    expect(claimsService.downloadClaimScreenshot).toHaveBeenCalledWith(
+      expect.objectContaining({ role: 'ADMIN' }),
+      claimId,
     );
   });
 

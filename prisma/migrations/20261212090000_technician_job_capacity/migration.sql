@@ -1,5 +1,6 @@
+-- 20261125100000_job_progress_offers_and_document_services already adds this column.
 ALTER TABLE "technician_profiles"
-ADD COLUMN "capacityAutoOffline" BOOLEAN NOT NULL DEFAULT false;
+ADD COLUMN IF NOT EXISTS "capacityAutoOffline" BOOLEAN NOT NULL DEFAULT false;
 
 WITH active_work AS (
     SELECT j."technicianId", tp."userId", COUNT(*) AS "activeJobCount"

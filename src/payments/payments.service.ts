@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -16,6 +17,14 @@ import {
 } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { AuditService } from '../audit/audit.service';
+import type { AuthUser } from '../common/decorators/auth.decorator';
+import { isStaffRole } from '../staff/staff-roles';
+import { StorageService } from '../storage/storage.service';
+import {
+  detectFileType,
+  MAX_UPLOAD_BYTES,
+  UploadedFileData,
+} from '../technicians/documents/file.util';
 import { PrismaService } from '../database/prisma.service';
 import { paginationMeta, resolveAdminPaging } from '../common/pagination';
 import {
@@ -67,12 +76,15 @@ const PAYMENT_CLAIM_INCLUDE = {
 
 @Injectable()
 export class PaymentsService {
+  private readonly logger = new Logger(PaymentsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
     private readonly audit: AuditService,
     private readonly providers: PaymentProvidersService,
     private readonly paymentEvents: PaymentEventsService,
+    private readonly storage: StorageService,
   ) {}
 
   async createMockPayment(customerId: string, dto: CreateMockPaymentDto) {
@@ -405,10 +417,19 @@ export class PaymentsService {
     customerId: string,
     dto: CreatePaymentClaimDto,
     actorId = customerId,
+    screenshot?: UploadedFileData,
   ) {
+    // The name also fills paymentNumber when no number is given, so review
+    // screens that only read paymentNumber still show who paid.
+    const paymentNumber = dto.paymentNumber ?? dto.payerName;
+    if (!paymentNumber) {
+      throw new BadRequestException('Provide payerName or paymentNumber.');
+    }
     if (
       dto.paymentMethod === 'CREDIT_CARD' &&
-      /^\d{12,19}$/.test(dto.paymentNumber.replace(/[\s-]/g, ''))
+      [paymentNumber, dto.payerName].some((value) =>
+        /^\d{12,19}$/.test((value ?? '').replace(/[\s-]/g, '')),
+      )
     ) {
       throw new BadRequestException(
         'Do not submit a full card number. Use the payment provider transaction reference instead.',
@@ -435,7 +456,10 @@ export class PaymentsService {
       });
     }
 
-    const result = await this.prisma.$transaction(async (tx) => {
+    const storedScreenshot = screenshot
+      ? await this.storeClaimScreenshot(customerId, screenshot)
+      : undefined;
+    const saveClaim = this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${customerId} FOR UPDATE`;
       if (dto.paymentMethod === 'MTN' || dto.paymentMethod === 'AIRTEL') {
         // Manual "I have paid" claims stay available even when the provider is
@@ -449,7 +473,7 @@ export class PaymentsService {
           serviceCategoryId: category.id,
           requestType,
           paymentMethod: dto.paymentMethod,
-          paymentNumber: dto.paymentNumber,
+          paymentNumber,
           status: PaymentClaimStatus.PENDING,
         },
         select: { id: true },
@@ -468,7 +492,9 @@ export class PaymentsService {
           requestType,
           amount: dto.amount,
           paymentMethod: dto.paymentMethod,
-          paymentNumber: dto.paymentNumber,
+          paymentNumber,
+          payerName: dto.payerName,
+          ...storedScreenshot,
           pricingSnapshot: pricing,
         },
         include: PAYMENT_CLAIM_INCLUDE,
@@ -491,8 +517,72 @@ export class PaymentsService {
       );
       return this.toPaymentClaimResponse(claim);
     });
+    const result = await saveClaim.catch(async (error: unknown) => {
+      // Nothing refers to the picture when the claim was refused.
+      await this.removeClaimScreenshot(storedScreenshot?.screenshotObjectKey);
+      throw error;
+    });
     await this.paymentEvents.claimCreated(result);
     return result;
+  }
+
+  async downloadClaimScreenshot(
+    viewer: Pick<AuthUser, 'id' | 'role'>,
+    claimId: string,
+  ) {
+    const claim = await this.prisma.paymentClaim.findUnique({
+      where: { id: claimId },
+      select: {
+        customerId: true,
+        screenshotObjectKey: true,
+        screenshotMimeType: true,
+      },
+    });
+    // The same answer for a missing claim and someone else's: ids are not confirmed.
+    if (
+      !claim?.screenshotObjectKey ||
+      (!isStaffRole(viewer.role) && claim.customerId !== viewer.id)
+    ) {
+      throw new NotFoundException('Payment screenshot not found.');
+    }
+    const extension = claim.screenshotObjectKey.split('.').pop();
+    return {
+      buffer: await this.storage.get(claim.screenshotObjectKey),
+      mimeType: claim.screenshotMimeType ?? 'application/octet-stream',
+      fileName: `payment-${claimId}.${extension}`,
+    };
+  }
+
+  private async storeClaimScreenshot(
+    customerId: string,
+    file: UploadedFileData,
+  ) {
+    if (file.buffer.length > MAX_UPLOAD_BYTES) {
+      throw new BadRequestException(
+        'The payment screenshot must be 5 MiB or smaller.',
+      );
+    }
+    const detected = detectFileType(file.buffer);
+    if (!detected || detected.mime === 'application/pdf') {
+      throw new BadRequestException(
+        'The payment screenshot must be a JPEG, PNG, or WebP image.',
+      );
+    }
+    const screenshotObjectKey = `payment-claims/${customerId}/${randomUUID()}.${detected.extension}`;
+    await this.storage.put(screenshotObjectKey, file.buffer, detected.mime);
+    return { screenshotObjectKey, screenshotMimeType: detected.mime };
+  }
+
+  /** Best effort: a leftover file must not fail the request. */
+  private async removeClaimScreenshot(key: string | null | undefined) {
+    if (!key) return;
+    try {
+      await this.storage.delete(key);
+    } catch (error) {
+      this.logger.warn(
+        `Could not delete payment screenshot ${key}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   async listMyPaymentClaims(customerId: string) {
@@ -581,6 +671,11 @@ export class PaymentsService {
         }
         const paymentId = randomUUID();
         const externalPaymentId = `claim_${claim.id}`;
+        // A claim made by name has no paying number; the account's own is used.
+        const phoneNumber =
+          claim.payerName && claim.paymentNumber === claim.payerName
+            ? (claim.customer.phoneNumber ?? claim.paymentNumber)
+            : claim.paymentNumber;
         const validUntil = new Date(
           reviewedAt.getTime() + BOOKING_VALIDITY_SECONDS * 1000,
         );
@@ -591,7 +686,7 @@ export class PaymentsService {
           claim.customerId,
           claim.serviceCategoryId,
           claim.amount,
-          claim.paymentNumber,
+          phoneNumber,
           reviewedAt,
           claim.requestType,
           claim.pricingSnapshot,
@@ -604,7 +699,7 @@ export class PaymentsService {
             externalPaymentId,
             paymentKeyId: `claim:${paymentKey}`,
             signature,
-            phoneNumber: claim.paymentNumber,
+            phoneNumber,
             amount: claim.amount,
             pricingSnapshot: claim.pricingSnapshot as Prisma.InputJsonValue,
             requestType: claim.requestType,
@@ -677,7 +772,7 @@ export class PaymentsService {
   }
 
   async deletePaymentClaim(id: string, actorId: string) {
-    return this.prisma.$transaction(async (tx) => {
+    const screenshotObjectKey = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`
         SELECT "id" FROM "payment_claims"
         WHERE "id" = ${id}
@@ -692,6 +787,7 @@ export class PaymentsService {
           paymentMethod: true,
           status: true,
           bookingPaymentId: true,
+          screenshotObjectKey: true,
         },
       });
       if (!claim) throw new NotFoundException('Payment claim not found.');
@@ -713,8 +809,10 @@ export class PaymentsService {
         tx,
       );
       await tx.paymentClaim.delete({ where: { id } });
-      return { id, deleted: true };
+      return claim.screenshotObjectKey;
     });
+    await this.removeClaimScreenshot(screenshotObjectKey);
+    return { id, deleted: true };
   }
 
   async recordFrontendProcessedPayment(
@@ -1471,12 +1569,25 @@ export class PaymentsService {
     };
   }
 
-  private toPaymentClaimResponse<T extends { pricingSnapshot: unknown }>(
-    claim: T,
-  ) {
-    const { pricingSnapshot, ...safe } = claim;
+  private toPaymentClaimResponse<
+    T extends {
+      id: string;
+      pricingSnapshot: unknown;
+      screenshotObjectKey: string | null;
+      screenshotMimeType: string | null;
+    },
+  >(claim: T) {
+    const {
+      pricingSnapshot,
+      screenshotObjectKey,
+      screenshotMimeType: _mimeType,
+      ...safe
+    } = claim;
     return {
       ...safe,
+      screenshotUrl: screenshotObjectKey
+        ? `/api/v1/payments/claims/${claim.id}/screenshot`
+        : null,
       pricingDetails: pricingSnapshot,
     };
   }

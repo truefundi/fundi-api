@@ -249,6 +249,12 @@ export class JobsService {
     return Math.max(0, score - penalty);
   }
 
+  /** Technicians put on or off duty by each open transaction. */
+  private readonly availabilityChanges = new WeakMap<
+    Prisma.TransactionClient,
+    Set<string>
+  >();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
@@ -431,7 +437,7 @@ export class JobsService {
       throw new NotFoundException('Job not found.');
     }
 
-    await this.prisma.$transaction(async (tx) => {
+    await this.availabilityTransaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "jobs" WHERE "id" = ${jobId} FOR UPDATE`;
       const current = await tx.job.findUnique({ where: { id: jobId } });
       if (!current) throw new NotFoundException('Job not found.');
@@ -1936,7 +1942,7 @@ export class JobsService {
       throw new ConflictException('This job can no longer be cancelled.');
     }
 
-    await this.prisma.$transaction(async (tx) => {
+    await this.availabilityTransaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "jobs" WHERE "id" = ${jobId} FOR UPDATE`;
       const current = await tx.job.findUnique({ where: { id: jobId } });
       if (!current) throw new NotFoundException('Job not found.');
@@ -2054,7 +2060,7 @@ export class JobsService {
   ) {
     const profile =
       side === 'technician' ? await this.getTechnicianProfile(userId) : null;
-    await this.prisma.$transaction(async (tx) => {
+    await this.availabilityTransaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "jobs" WHERE "id" = ${jobId} FOR UPDATE`;
       const job = await tx.job.findFirst({
         where:
@@ -2112,7 +2118,7 @@ export class JobsService {
   ) {
     const profile =
       side === 'technician' ? await this.getTechnicianProfile(userId) : null;
-    await this.prisma.$transaction(async (tx) => {
+    await this.availabilityTransaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "jobs" WHERE "id" = ${jobId} FOR UPDATE`;
       const job = await tx.job.findFirst({
         where:
@@ -2332,7 +2338,7 @@ export class JobsService {
     dto: ReviewCancellationDto,
     adminId: string,
   ) {
-    return this.prisma.$transaction(async (tx) => {
+    return this.availabilityTransaction(async (tx) => {
       await tx.$queryRaw`
         SELECT "id" FROM "job_cancellation_requests"
         WHERE "id" = ${requestId}
@@ -2413,7 +2419,7 @@ export class JobsService {
     }
     const trimmedReason = reason?.trim() || null;
     const now = new Date();
-    await this.prisma.$transaction(async (tx) => {
+    await this.availabilityTransaction(async (tx) => {
       const cancelled = await tx.job.updateMany({
         where: {
           id: jobId,
@@ -2557,7 +2563,7 @@ export class JobsService {
 
     const previousTechnicianId = job.technicianId;
     const now = new Date();
-    await this.prisma.$transaction(async (tx) => {
+    await this.availabilityTransaction(async (tx) => {
       await tx.$queryRaw`
         SELECT "id" FROM "technician_profiles"
         WHERE "id" = ${technician.id}
@@ -2838,7 +2844,7 @@ export class JobsService {
   async acceptOffer(technicianUserId: string, offerId: string) {
     const profile = await this.getTechnicianProfile(technicianUserId);
     try {
-      await this.prisma.$transaction(
+      await this.availabilityTransaction(
         async (tx) => {
           await tx.$queryRaw`
             SELECT "id" FROM "technician_profiles"
@@ -2972,6 +2978,7 @@ export class JobsService {
                 capacityAutoOffline: true,
               },
             });
+            this.availabilityChanges.get(tx)?.add(profile.id);
           }
           const user = await tx.user.findUniqueOrThrow({
             where: { id: technicianUserId },
@@ -3099,7 +3106,7 @@ export class JobsService {
       job.cooperationStatus !== JobCooperationStatus.CONFIRMED &&
       (job.status === JobStatus.ASSIGNED || job.status === JobStatus.PAUSED)
     ) {
-      await this.prisma.$transaction(async (tx) => {
+      await this.availabilityTransaction(async (tx) => {
         await tx.$queryRaw`SELECT "id" FROM "jobs" WHERE "id" = ${jobId} FOR UPDATE`;
         const current = await tx.job.findFirst({
           where: { id: jobId, technicianId: profile.id },
@@ -3167,7 +3174,7 @@ export class JobsService {
       );
     }
 
-    await this.prisma.$transaction(async (tx) => {
+    await this.availabilityTransaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "jobs" WHERE "id" = ${jobId} FOR UPDATE`;
       const job = await tx.job.findFirst({
         where:
@@ -3417,7 +3424,9 @@ export class JobsService {
       });
       if (!job) throw new NotFoundException('Assigned job not found.');
       if (job.repairQuoteStatus !== JobApprovalStatus.PENDING) {
-        throw new ConflictException('There is no repair quote awaiting a response.');
+        throw new ConflictException(
+          'There is no repair quote awaiting a response.',
+        );
       }
       const status = dto.approved
         ? JobApprovalStatus.APPROVED
@@ -3596,7 +3605,9 @@ export class JobsService {
         where: {
           id: jobId,
           customerId: userId,
-          status: { in: [JobStatus.ASSIGNED, JobStatus.PAUSED, JobStatus.COMPLETED] },
+          status: {
+            in: [JobStatus.ASSIGNED, JobStatus.PAUSED, JobStatus.COMPLETED],
+          },
         },
       });
       if (!job) throw new NotFoundException('Assigned job not found.');
@@ -3638,7 +3649,7 @@ export class JobsService {
     if (Number.isNaN(dueAt.getTime())) {
       throw new Error('Invalid completion-confirmation deadline.');
     }
-    const completed = await this.prisma.$transaction(async (tx) => {
+    const completed = await this.availabilityTransaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "jobs" WHERE "id" = ${jobId} FOR UPDATE`;
       const job = await tx.job.findUnique({
         where: { id: jobId },
@@ -4108,7 +4119,8 @@ export class JobsService {
     jobId: string,
     mediaId: string,
   ) {
-    if (isStaffRole(role)) await this.permissions.require(userId, ['jobs.view']);
+    if (isStaffRole(role))
+      await this.permissions.require(userId, ['jobs.view']);
     const job = await this.prisma.job.findUnique({
       where: { id: jobId },
       select: {
@@ -4461,6 +4473,21 @@ export class JobsService {
       customer: offer.job.customer,
       requestType: JobRequestType.SOS,
     });
+    await this.notifications
+      .create({
+        userId: offer.technician.userId,
+        type: NotificationType.JOB_OFFER,
+        title: 'New SOS request',
+        body: `A client needs urgent help. You have ${SOS_JOB_OFFER_RESPONSE_SECONDS} seconds to answer.`,
+        data: {
+          offerId: offer.id,
+          jobId: offer.jobId,
+          dedupeKey: `job-offer:${offer.id}`,
+        },
+        // Pointless once the request has moved on to the next technician.
+        pushTtlSeconds: SOS_JOB_OFFER_RESPONSE_SECONDS,
+      })
+      .catch(() => undefined);
   }
 
   private async findMatches(
@@ -4599,9 +4626,7 @@ export class JobsService {
     const locationTerms = [
       ...new Set([
         input.locationAddress.trim(),
-        ...input.locationAddress
-          .split(/[,\n]/u)
-          .map((term) => term.trim()),
+        ...input.locationAddress.split(/[,\n]/u).map((term) => term.trim()),
         ...input.locationAddress
           .split(/[\s,.\n]+/u)
           .filter(
@@ -5087,7 +5112,8 @@ export class JobsService {
   }
 
   private jsonObject(value: Prisma.JsonValue | null): Prisma.JsonObject | null {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+      return null;
     return value;
   }
 
@@ -5476,6 +5502,25 @@ export class JobsService {
     });
   }
 
+  /**
+   * A transaction that may put a technician on or off duty (three active jobs
+   * is the limit). Client lists hear about it once the change is committed.
+   */
+  private async availabilityTransaction<T>(
+    work: (tx: Prisma.TransactionClient) => Promise<T>,
+    options?: { isolationLevel?: Prisma.TransactionIsolationLevel },
+  ): Promise<T> {
+    const changed = new Set<string>();
+    const result = await this.prisma.$transaction((tx) => {
+      this.availabilityChanges.set(tx, changed);
+      return work(tx);
+    }, options);
+    for (const technicianId of changed) {
+      void this.events.technicianAvailabilityChanged(technicianId);
+    }
+    return result;
+  }
+
   private async refreshTechnicianAvailability(
     tx: Prisma.TransactionClient,
     technicianId: string,
@@ -5513,6 +5558,7 @@ export class JobsService {
           capacityAutoOffline: true,
         },
       });
+      this.availabilityChanges.get(tx)?.add(technicianId);
     } else if (activeJobs < 3 && profile.capacityAutoOffline) {
       await tx.technicianProfile.update({
         where: { id: technicianId },
@@ -5521,6 +5567,7 @@ export class JobsService {
           capacityAutoOffline: false,
         },
       });
+      this.availabilityChanges.get(tx)?.add(technicianId);
     }
   }
 

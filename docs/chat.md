@@ -181,6 +181,15 @@ Member block/unblock and message block/unblock use `{"blocked":true,"reason":"..
 Admins may send to disabled rooms. A completed room cannot be re-enabled.
 Administrative message deletion and moderation are audited.
 
+## Phone alerts
+
+Every message sent by a member or an administrator is also pushed to the
+phones of the other room members, except blocked or archived ones. The push
+carries `type: CONVERSATION_MESSAGE`, `jobId`, `roomId` and `messageId`, and
+adds nothing to `/notifications`. Shared contacts and places are named without
+their details, because an alert can show on a locked screen. Automatic work
+status notes are not pushed here; the job already sends its own notification.
+
 ## Realtime Socket.IO
 
 Connect to the Socket.IO namespace `{{baseUrl}}/chat` with the same access
@@ -211,3 +220,15 @@ The server emits `chat:message:new`, `chat:message:updated`,
 sockets are removed from the room. Upload attachments over REST; only message
 metadata is broadcast over Socket.IO. Redis is used by the Socket.IO adapter to
 distribute events across API instances.
+
+## Live technician list
+
+While a client chooses a technician, the app follows that service on the
+`/events` namespace instead of `/chat`. It sends `technicians:watch` with
+`{"serviceCategoryId":"<uuid>"}` and `technicians:unwatch` when it leaves, and
+sends the first again after every reconnect. The server answers each change of
+a technician's availability with `technicians:availability`
+(`{"technicianId":"<uuid>","available":true}`), including when they reach or
+drop below the limit of three active jobs. No sign-in is needed, because the
+same availability is already public. The event does not say whether the
+technician is near enough, so reload `GET /jobs/matching-technicians` after it.

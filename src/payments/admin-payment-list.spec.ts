@@ -33,6 +33,7 @@ describe('Admin payment pagination and summaries', () => {
       {} as never,
       {} as never,
       {} as never,
+      {} as never,
     );
     return { prisma, service };
   }

@@ -9,6 +9,8 @@ export interface PushMessage {
   title: string;
   body: string;
   data?: Record<string, unknown>;
+  /** Drop the alert if the phone cannot be reached within this long. */
+  ttlSeconds?: number;
 }
 
 interface ExpoTicket {
@@ -84,6 +86,9 @@ export class PushService {
             sound: 'default',
             priority: 'high',
             channelId: 'default',
+            ...(message.ttlSeconds === undefined
+              ? {}
+              : { ttl: message.ttlSeconds }),
           })),
         ),
       });

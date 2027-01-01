@@ -5009,6 +5009,16 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/CreatePaymentClaim'
+          multipart/form-data:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/CreatePaymentClaim'
+                - type: object
+                  properties:
+                    screenshot:
+                      type: string
+                      format: binary
+                      description: JPEG, PNG or WebP, up to 5 MiB.
       responses:
         '201':
           description: A pending claim with pricing details; no booking payment is available until approval.
@@ -5043,6 +5053,28 @@ paths:
       security:
         - bearerAuth: []
       summary: List my payment claims
+      tags:
+        - Payments
+      x-fundi-status: implemented
+  /payments/claims/{claimId}/screenshot:
+    get:
+      operationId: PaymentsController_downloadClaimScreenshot
+      parameters:
+        - $ref: '#/components/parameters/PaymentClaimId'
+      responses:
+        '200':
+          description: The payment screenshot, for the claimant and staff with payments.view.
+          content:
+            image/*:
+              schema:
+                type: string
+                format: binary
+        '404':
+          $ref: '#/components/responses/NotFound'
+      security:
+        - bearerAuth: []
+        - adminAccessToken: []
+      summary: Download a payment claim screenshot
       tags:
         - Payments
       x-fundi-status: implemented
@@ -6132,7 +6164,10 @@ components:
           $ref: '#/components/schemas/PaymentPricingQuote'
     CreatePaymentClaim:
       type: object
-      required: [serviceCategoryId, amount, paymentMethod, paymentNumber]
+      required: [serviceCategoryId, amount, paymentMethod]
+      anyOf:
+        - required: [payerName]
+        - required: [paymentNumber]
       properties:
         serviceCategoryId:
           type: string
@@ -6147,6 +6182,11 @@ components:
         paymentMethod:
           type: string
           enum: [MTN, AIRTEL, CREDIT_CARD]
+        payerName:
+          type: string
+          minLength: 2
+          maxLength: 120
+          description: Name on the account the customer paid from.
         paymentNumber:
           type: string
           minLength: 2
@@ -6185,7 +6225,14 @@ components:
           enum: [MTN, AIRTEL, CREDIT_CARD]
         paymentNumber:
           type: string
-          description: Submitted transfer destination or payment reference.
+          description: Submitted transfer destination or payment reference; the payer's name when only that was given.
+        payerName:
+          type: string
+          nullable: true
+        screenshotUrl:
+          type: string
+          nullable: true
+          description: Private path of the payment screenshot, or null.
         status:
           type: string
           enum: [PENDING, APPROVED, REJECTED]

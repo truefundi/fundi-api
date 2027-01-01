@@ -3,14 +3,20 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
   ParseUUIDPipe,
   Patch,
   Post,
   Query,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { UserRole } from '@prisma/client';
+import { Throttle } from '@nestjs/throttler';
 import {
+  ApiConsumes,
   ApiExtraModels,
   ApiOperation,
   ApiResponse,
@@ -38,6 +44,12 @@ import {
 import { ListPaymentClaimsDto } from './dto/list-payment-claims.dto';
 import { ReviewPaymentClaimDto } from './dto/review-payment-claim.dto';
 import { PaymentsService } from './payments.service';
+import {
+  MAX_UPLOAD_BYTES,
+  toStreamableFile,
+  UploadedFileData,
+} from '../technicians/documents/file.util';
+import { RequirePermissions } from '../staff/permissions.guard';
 import { ListAdminPaymentsQueryDto } from './dto/list-admin-payments-query.dto';
 import {
   AdminPaymentPageDto,
@@ -127,17 +139,50 @@ export class PaymentsController {
 
   @Post('payments/claims')
   @Auth(UserRole.CUSTOMER, UserRole.TECHNICIAN)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @UseInterceptors(
+    FileInterceptor('screenshot', {
+      limits: { files: 1, fileSize: MAX_UPLOAD_BYTES, fields: 10 },
+    }),
+  )
+  @ApiConsumes('application/json', 'multipart/form-data')
+  @ApiOperation({
+    summary: 'Report an offline payment, optionally with a screenshot',
+    description:
+      'Send JSON, or multipart/form-data with an optional `screenshot` file (JPEG, PNG or WebP, up to 5 MiB).',
+  })
   submitPaymentClaim(
     @CurrentUser() user: AuthUser,
     @Body() dto: CreatePaymentClaimDto,
+    @UploadedFile() screenshot?: UploadedFileData,
   ) {
-    return this.payments.submitPaymentClaim(user.id, dto);
+    return this.payments.submitPaymentClaim(
+      user.id,
+      dto,
+      user.id,
+      screenshot,
+    );
   }
 
   @Get('payments/claims/mine')
   @Auth(UserRole.CUSTOMER, UserRole.TECHNICIAN)
   listMyPaymentClaims(@CurrentUser() user: AuthUser) {
     return this.payments.listMyPaymentClaims(user.id);
+  }
+
+  /** The claimant and staff who can view payments may open it. */
+  @Get('payments/claims/:claimId/screenshot')
+  @Auth(UserRole.CUSTOMER, UserRole.TECHNICIAN, UserRole.ADMIN)
+  @RequirePermissions('payments.view')
+  @Header('X-Content-Type-Options', 'nosniff')
+  @Header('Cache-Control', 'private, no-store')
+  async downloadClaimScreenshot(
+    @CurrentUser() user: AuthUser,
+    @Param('claimId', ParseUUIDPipe) claimId: string,
+  ) {
+    return toStreamableFile(
+      await this.payments.downloadClaimScreenshot(user, claimId),
+    );
   }
 
   @Post('admin/payment-claims')

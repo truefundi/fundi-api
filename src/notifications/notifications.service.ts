@@ -15,6 +15,8 @@ export interface CreateNotificationInput {
   body: string;
   data?: Prisma.InputJsonValue;
   dedupeKey?: string;
+  /** How long the phone alert is still worth delivering. */
+  pushTtlSeconds?: number;
 }
 
 @Injectable()
@@ -87,6 +89,7 @@ export class NotificationsService {
         notificationId: notification.id,
         type: notification.type,
       },
+      ttlSeconds: input.pushTtlSeconds,
     });
     return payload;
   }

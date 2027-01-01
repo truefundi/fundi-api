@@ -13,6 +13,7 @@ import {
   ChatSenderRole,
   JobWorkStatus,
   JobStatus,
+  NotificationType,
   Prisma,
   UserRole,
 } from '@prisma/client';
@@ -23,6 +24,7 @@ import { isStaffRole } from '../staff/staff-roles';
 import { PrismaService } from '../database/prisma.service';
 import { JobsService } from '../jobs/jobs.service';
 import { JobWorkStatusDto } from '../jobs/dto/job-action.dto';
+import { PushService } from '../notifications/push.service';
 import { StorageService } from '../storage/storage.service';
 import { ChatRealtimeService } from './chat-realtime.service';
 import { ChatMediaConverter } from './chat-media-converter.service';
@@ -34,6 +36,7 @@ import {
   PostChatContactDto,
   PostChatLocationDto,
 } from './dto/chat-message-extras.dto';
+import { chatPushBody } from './chat-push.util';
 import {
   ChatUpload,
   safeChatFileName,
@@ -124,6 +127,7 @@ export class ChatService {
     private readonly realtime: ChatRealtimeService,
     private readonly permissions: PermissionsService,
     private readonly converter: ChatMediaConverter,
+    private readonly push: PushService,
   ) {}
 
   async listForMember(userId: string) {
@@ -336,7 +340,7 @@ export class ChatService {
     >,
     replyToMessageId?: string,
   ) {
-    const message = await this.prisma.$transaction(async (tx) => {
+    const { message, room } = await this.prisma.$transaction(async (tx) => {
       await this.lockRoomJob(tx, roomId);
       const room = await this.findRoomWith(tx, roomId);
       await this.assertCanWrite(room, userId, role);
@@ -366,7 +370,7 @@ export class ChatService {
         },
         tx,
       );
-      return created;
+      return { message: created, room };
     });
     const response = await this.messageResponse(
       message,
@@ -374,7 +378,44 @@ export class ChatService {
       isStaffRole(role),
     );
     this.realtime.publish(roomId, 'chat:message:new', response);
+    this.pushNewMessage(room, message);
     return response;
+  }
+
+  /**
+   * Alerts the phones of everyone else in the room. Only a push: chats keep
+   * their own unread counts, so nothing is added to the notification list.
+   * Delivery is best effort and never holds up the sender.
+   */
+  private pushNewMessage(room: ChatRoomDetails, message: ChatMessageDetails) {
+    const title =
+      message.senderRole === ChatSenderRole.ADMIN
+        ? 'TapFundi support'
+        : ((message.senderRole === ChatSenderRole.TECHNICIAN
+            ? room.assignmentHistory.technician?.user.fullName
+            : room.job.customer?.fullName
+          )?.trim() ??
+            '') ||
+          'New message';
+    for (const member of room.members) {
+      if (
+        member.userId === message.senderId ||
+        member.blockedAt ||
+        member.archivedAt
+      ) {
+        continue;
+      }
+      void this.push.sendToUser(member.userId, {
+        title,
+        body: chatPushBody(message),
+        data: {
+          type: NotificationType.CONVERSATION_MESSAGE,
+          jobId: room.jobId,
+          roomId: room.id,
+          messageId: message.id,
+        },
+      });
+    }
   }
 
   /** The answered message must be in the same room and still visible. */
@@ -478,6 +519,7 @@ export class ChatService {
       isStaffRole(role),
     );
     this.realtime.publish(roomId, 'chat:message:new', response);
+    this.pushNewMessage(room, message);
     return response;
   }
 

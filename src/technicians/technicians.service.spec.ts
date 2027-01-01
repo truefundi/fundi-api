@@ -141,6 +141,9 @@ describe('TechniciansService', () => {
       lastFour: jest.fn((value: string) => value.slice(-4)),
     };
     const permissions = { require: jest.fn().mockResolvedValue({}) };
+    const events = {
+      technicianAvailabilityChanged: jest.fn().mockResolvedValue(undefined),
+    };
     return {
       service: new TechniciansService(
         prisma as unknown as PrismaService,
@@ -149,7 +152,9 @@ describe('TechniciansService', () => {
         documents as unknown as TechnicianDocumentsService,
         nationalIdCrypto as unknown as NationalIdCryptoService,
         permissions as never,
+        events as never,
       ),
+      events,
       prisma,
       transaction,
       audit,
@@ -1198,7 +1203,7 @@ describe('TechniciansService', () => {
     expect(result).toHaveProperty('paymentNumber');
   });
 
-  it('redacts payment and omits national ID for authenticated non-owners', async () => {
+  it('redacts contact and payment and omits national ID for authenticated non-owners', async () => {
     const { service, prisma } = createService();
     prisma.technicianProfile.findMany.mockResolvedValue([baseProfile()]);
     const { data } = await service.listAvailable({}, 'authenticated');
@@ -1206,7 +1211,8 @@ describe('TechniciansService', () => {
     expect(result).not.toHaveProperty('nationalIdNumber');
     expect(result.paymentMethod).toBeNull();
     expect(result.paymentNumber).toBeNull();
-    expect(result.user.phoneNumber).toBe('+250788123456');
+    expect(result.user.phoneNumber).toBeNull();
+    expect(result.user.email).toBeNull();
   });
 
   it('redacts contact and payment for anonymous viewers', async () => {
@@ -1507,6 +1513,27 @@ describe('TechniciansService', () => {
         },
       }),
     );
+  });
+
+  // ─── Live technician lists ─────────────────────────────────────────────
+
+  it('announces a technician going on or off duty, not other edits', async () => {
+    const { service, events } = createService();
+    await service.updateMyProfile(userId, { paymentNumber: '+250788123459' });
+    expect(events.technicianAvailabilityChanged).not.toHaveBeenCalled();
+    await service.updateMyAvailability(userId, TechnicianAvailability.OFFLINE);
+    expect(events.technicianAvailabilityChanged).toHaveBeenCalledWith(
+      profileId,
+    );
+  });
+
+  it('announces nothing when the change is refused', async () => {
+    const { service, events, prisma } = createService();
+    prisma.$transaction.mockRejectedValue(new Error('down'));
+    await expect(
+      service.updateMyAvailability(userId, TechnicianAvailability.OFFLINE),
+    ).rejects.toThrow();
+    expect(events.technicianAvailabilityChanged).not.toHaveBeenCalled();
   });
 
   // ─── Serialization retry ───────────────────────────────────────────────

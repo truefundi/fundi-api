@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import {
@@ -15,6 +16,7 @@ import { AuditService } from '../audit/audit.service';
 import { PaymentsService } from './payments.service';
 import { PaymentProvidersService } from './payment-providers.service';
 import { PaymentEventsService } from './payment-events.service';
+import { StorageService } from '../storage/storage.service';
 
 const PaymentClaimMethod = {
   MTN: 'MTN',
@@ -141,14 +143,21 @@ describe('PaymentsService mock booking payments', () => {
       claimCreated: jest.fn().mockResolvedValue(undefined),
       claimReviewed: jest.fn().mockResolvedValue(undefined),
     };
+    const storage = {
+      put: jest.fn().mockResolvedValue(undefined),
+      get: jest.fn().mockResolvedValue(Buffer.from('image')),
+      delete: jest.fn().mockResolvedValue(undefined),
+    };
     const service = new PaymentsService(
       prisma as unknown as PrismaService,
       config as unknown as ConfigService,
       audit as unknown as AuditService,
       providers as unknown as PaymentProvidersService,
       events as unknown as PaymentEventsService,
+      storage as unknown as StorageService,
     );
     return {
+      storage,
       service,
       prisma,
       paymentCreate,
@@ -334,6 +343,7 @@ describe('PaymentsService mock booking payments', () => {
       { log: jest.fn() } as unknown as AuditService,
       {} as PaymentProvidersService,
       {} as PaymentEventsService,
+      {} as StorageService,
     );
 
     await expect(
@@ -408,6 +418,7 @@ describe('PaymentsService mock booking payments', () => {
           audit as unknown as AuditService,
           {} as PaymentProvidersService,
           {} as PaymentEventsService,
+          {} as StorageService,
         ),
         prisma,
         tx,
@@ -986,6 +997,7 @@ describe('PaymentsService mock booking payments', () => {
         customerId: 'customer-1',
         bookingPayment: null,
         pricingDetails: { customerTotal: 1000 },
+        screenshotUrl: null,
       },
     ]);
     expect(claimFindMany).toHaveBeenLastCalledWith(
@@ -1000,6 +1012,124 @@ describe('PaymentsService mock booking payments', () => {
         where: { status: PaymentClaimStatus.PENDING },
       }),
     );
+  });
+
+  describe('payer name and screenshot', () => {
+    const jpeg = {
+      buffer: Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+      originalname: 'proof.jpg',
+      size: 4,
+    };
+    const named = {
+      serviceCategoryId: 'category-1',
+      amount: 1000,
+      paymentMethod: PaymentClaimMethod.MTN,
+      payerName: 'Alice Uwase',
+    };
+
+    it('stores the name and the screenshot without exposing its storage key', async () => {
+      const { service, storage, claimCreate } = createService();
+      const claim = await service.submitPaymentClaim(
+        'customer-1',
+        named,
+        'customer-1',
+        jpeg,
+      );
+      const key = storage.put.mock.calls[0][0] as string;
+      expect(key).toMatch(/^payment-claims\/customer-1\/.+\.jpg$/);
+      expect(claimCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            payerName: 'Alice Uwase',
+            paymentNumber: 'Alice Uwase',
+            screenshotObjectKey: key,
+            screenshotMimeType: 'image/jpeg',
+          }),
+        }),
+      );
+      expect(claim.screenshotUrl).toBe(
+        '/api/v1/payments/claims/claim-1/screenshot',
+      );
+      expect(JSON.stringify(claim)).not.toContain(key);
+    });
+
+    it('refuses files that are not images', async () => {
+      const { service, storage, claimCreate } = createService();
+      await expect(
+        service.submitPaymentClaim('customer-1', named, 'customer-1', {
+          ...jpeg,
+          buffer: Buffer.from('%PDF-1.7'),
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(storage.put).not.toHaveBeenCalled();
+      expect(claimCreate).not.toHaveBeenCalled();
+    });
+
+    it('removes the stored screenshot when the claim is refused', async () => {
+      const { service, storage, tx } = createService();
+      tx.paymentClaim.findFirst.mockResolvedValueOnce({ id: 'claim-0' });
+      await expect(
+        service.submitPaymentClaim('customer-1', named, 'customer-1', jpeg),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(storage.delete).toHaveBeenCalledWith(storage.put.mock.calls[0][0]);
+    });
+
+    it('shows the screenshot to its owner and staff only', async () => {
+      const { service, claimFindUnique } = createService();
+      claimFindUnique.mockResolvedValue({
+        customerId: 'customer-1',
+        screenshotObjectKey: 'payment-claims/customer-1/a.png',
+        screenshotMimeType: 'image/png',
+      });
+      await expect(
+        service.downloadClaimScreenshot(
+          { id: 'customer-1', role: 'CUSTOMER' },
+          'claim-1',
+        ),
+      ).resolves.toMatchObject({ mimeType: 'image/png' });
+      await expect(
+        service.downloadClaimScreenshot(
+          { id: 'admin-1', role: 'ADMIN' },
+          'claim-1',
+        ),
+      ).resolves.toMatchObject({ mimeType: 'image/png' });
+      await expect(
+        service.downloadClaimScreenshot(
+          { id: 'customer-2', role: 'CUSTOMER' },
+          'claim-1',
+        ),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('uses the account phone on the booking payment of a claim made by name', async () => {
+      const { service, claimFindUnique, claimUpdate, paymentCreate } =
+        createService();
+      const claim = {
+        id: 'claim-1',
+        customerId: 'customer-1',
+        serviceCategoryId: 'category-1',
+        requestType: JobRequestType.NORMAL,
+        amount: 1000,
+        paymentMethod: PaymentClaimMethod.MTN,
+        paymentNumber: 'Alice Uwase',
+        payerName: 'Alice Uwase',
+        pricingSnapshot: { customerTotal: 1000 },
+        status: PaymentClaimStatus.PENDING,
+        customer: { id: 'customer-1', phoneNumber: '+250788123456' },
+      };
+      claimFindUnique.mockResolvedValue(claim);
+      claimUpdate.mockResolvedValue(claim);
+      await service.reviewPaymentClaim(
+        'claim-1',
+        { status: PaymentClaimStatus.APPROVED },
+        'admin-1',
+      );
+      expect(paymentCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ phoneNumber: '+250788123456' }),
+        }),
+      );
+    });
   });
 
   it('creates a valid booking payment when an admin approves a pending claim', async () => {

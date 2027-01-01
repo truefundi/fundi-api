@@ -50,11 +50,14 @@ some values are redacted depending on who is asking.
 | ---------------------------------------------------------------------------------------------------------------------- | ------------- | ------------------- | --------- |
 | `paymentMethod`                                                                                                        | ✅ value      | `null`              | `null`    |
 | `paymentNumber`                                                                                                        | ✅ value      | `null`              | `null`    |
-| `user.phoneNumber`                                                                                                     | ✅ value      | ✅ value            | `null`    |
-| `user.email`                                                                                                           | ✅ value      | ✅ value            | `null`    |
+| `user.phoneNumber`                                                                                                     | ✅ value      | `null`              | `null`    |
+| `user.email`                                                                                                           | ✅ value      | `null`              | `null`    |
 | `user.status`                                                                                                          | ✅ value      | ✅ value            | `null`    |
 | `user.createdAt` / `user.updatedAt`                                                                                    | ✅ value      | ✅ value            | `null`    |
 | `profilePictureUrl`, `location`, `serviceExperiences`, `yearsOfExperience`, `verificationStatus`, `availabilityStatus` | ✅ value      | ✅ value            | ✅ value  |
+
+A client gets the technician's phone and email from their job, once both sides
+confirm the deal, never from these profile endpoints.
 
 `yearsOfExperience` is **derived**: it is the maximum years-of-experience
 across all of the technician's service entries, or `0` when there are none.

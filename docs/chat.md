@@ -220,3 +220,15 @@ The server emits `chat:message:new`, `chat:message:updated`,
 sockets are removed from the room. Upload attachments over REST; only message
 metadata is broadcast over Socket.IO. Redis is used by the Socket.IO adapter to
 distribute events across API instances.
+
+## Live technician list
+
+While a client chooses a technician, the app follows that service on the
+`/events` namespace instead of `/chat`. It sends `technicians:watch` with
+`{"serviceCategoryId":"<uuid>"}` and `technicians:unwatch` when it leaves, and
+sends the first again after every reconnect. The server answers each change of
+a technician's availability with `technicians:availability`
+(`{"technicianId":"<uuid>","available":true}`), including when they reach or
+drop below the limit of three active jobs. No sign-in is needed, because the
+same availability is already public. The event does not say whether the
+technician is near enough, so reload `GET /jobs/matching-technicians` after it.

@@ -8,6 +8,7 @@ import {
   ConnectedSocket,
 } from '@nestjs/websockets';
 import { Logger } from '@nestjs/common';
+import { isUUID } from 'class-validator';
 import { Namespace, Socket } from 'socket.io';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -21,6 +22,8 @@ import { isStaffRole } from '../staff/staff-roles';
 import { StaffAccessEventsService } from '../staff/staff-access-events.service';
 import { PermissionsService } from '../staff/permissions.service';
 import { PermissionKey } from '../staff/permission-catalog';
+
+const TECHNICIAN_LIST_PREFIX = 'technician-list:';
 
 @WebSocketGateway({
   namespace: '/events',
@@ -115,6 +118,74 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect {
     return 'pong';
   }
 
+  /**
+   * Follows who can take a job in one service while a client chooses a
+   * technician; a new service replaces the last one. Needs no sign-in: the same
+   * availability is already public through GET /api/v1/public/technicians.
+   */
+  @SubscribeMessage('technicians:watch')
+  async watchTechnicians(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() body: { serviceCategoryId?: unknown } | undefined,
+  ) {
+    await this.unwatchTechnicians(client);
+    const categoryId = body?.serviceCategoryId;
+    if (!isUUID(categoryId)) return { watching: false };
+    await client.join(this.technicianListRoom(categoryId as string));
+    return { watching: true };
+  }
+
+  @SubscribeMessage('technicians:unwatch')
+  async unwatchTechnicians(@ConnectedSocket() client: Socket) {
+    const lists = [...client.rooms].filter((room) =>
+      room.startsWith(TECHNICIAN_LIST_PREFIX),
+    );
+    await Promise.all(lists.map((room) => client.leave(room)));
+    return { watching: false };
+  }
+
+  /**
+   * Tells everyone choosing from this technician's services that they can or
+   * can no longer take a job. Call it after the change is committed: it reads
+   * the saved state. Best effort, as the app also refreshes on its own.
+   */
+  async technicianAvailabilityChanged(technicianId: string): Promise<void> {
+    try {
+      const profile = await this.prisma.technicianProfile.findUnique({
+        where: { id: technicianId },
+        select: {
+          availabilityStatus: true,
+          verificationStatus: true,
+          user: { select: { status: true } },
+          categories: {
+            where: { status: 'APPROVED', categoryId: { not: null } },
+            select: { categoryId: true },
+          },
+        },
+      });
+      if (!profile?.categories.length || !this.server) return;
+      this.server
+        .to(
+          profile.categories.map(({ categoryId }) =>
+            this.technicianListRoom(categoryId!),
+          ),
+        )
+        .emit('technicians:availability', {
+          technicianId,
+          available:
+            profile.availabilityStatus === 'ONLINE' &&
+            profile.verificationStatus === 'APPROVED' &&
+            profile.user.status === 'ACTIVE',
+        });
+    } catch (error) {
+      this.logger.warn(
+        `Could not announce the availability of technician ${technicianId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+
   notifyTechnician(userId: string, event: string, data: unknown) {
     if (!this.server) {
       this.logger.warn(
@@ -147,6 +218,10 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect {
     } catch {
       // Access may have changed after the recipient query.
     }
+  }
+
+  private technicianListRoom(categoryId: string) {
+    return `${TECHNICIAN_LIST_PREFIX}${categoryId}`;
   }
 
   private technicianRoom(userId: string) {

@@ -16,6 +16,7 @@ import {
 } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { PermissionsService } from '../staff/permissions.service';
+import { EventsGateway } from '../websockets/events.gateway';
 import { isStaffRole } from '../staff/staff-roles';
 import {
   DEFAULT_PAGE,
@@ -149,6 +150,7 @@ export class TechniciansService {
     private readonly documents: TechnicianDocumentsService,
     private readonly nationalIdCrypto: NationalIdCryptoService,
     private readonly permissions: PermissionsService,
+    private readonly events: EventsGateway,
   ) {}
 
   // ─── Technician self-service ────────────────────────────────────────────
@@ -512,6 +514,8 @@ export class TechniciansService {
           include: PROFILE_INCLUDE,
         });
       });
+      if (dto.availabilityStatus !== undefined)
+        void this.events.technicianAvailabilityChanged(profile.id);
       return this.toResponse(profile, 'owner');
     } catch (error) {
       this.throwWriteError(error);
@@ -756,6 +760,11 @@ export class TechniciansService {
           include: PROFILE_INCLUDE,
         });
       });
+      if (
+        dto.availabilityStatus !== undefined ||
+        dto.verificationStatus !== undefined
+      )
+        void this.events.technicianAvailabilityChanged(profileId);
       return this.toResponse(profile, 'admin');
     } catch (error) {
       this.throwWriteError(error);
@@ -798,7 +807,7 @@ export class TechniciansService {
     status: UserStatus,
     actorId: string,
   ) {
-    return this.runSerializable(async (tx) => {
+    const response = await this.runSerializable(async (tx) => {
       const current = await tx.technicianProfile.findUnique({
         where: { id: profileId },
         include: PROFILE_INCLUDE,
@@ -840,6 +849,8 @@ export class TechniciansService {
 
       return this.toResponse(profile, 'admin');
     });
+    void this.events.technicianAvailabilityChanged(profileId);
+    return response;
   }
 
   async deleteByAdmin(profileId: string, actorId: string) {

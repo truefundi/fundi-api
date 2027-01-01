@@ -7,14 +7,12 @@ import { EventsGateway } from './events.gateway';
 describe('Authenticated event rooms', () => {
   function setup(role = 'ADMIN') {
     const jwt = {
-      verifyAsync: jest
-        .fn()
-        .mockResolvedValue({
-          sub: 'user-1',
-          sid: 'session-1',
-          typ: 'access',
-          role,
-        }),
+      verifyAsync: jest.fn().mockResolvedValue({
+        sub: 'user-1',
+        sid: 'session-1',
+        typ: 'access',
+        role,
+      }),
     };
     const prisma = {
       refreshToken: {
@@ -85,5 +83,98 @@ describe('Authenticated event rooms', () => {
     client.join.mockClear();
     await gateway.handleConnection(client as unknown as Socket);
     expect(client.join).not.toHaveBeenCalled();
+  });
+});
+
+describe('Live technician lists', () => {
+  const category = '3f0c2b0e-5a53-4a9e-9a8f-0d6c5b7a1e11';
+  const other = '8d2b7f6a-1c3e-4f5a-8b9c-2e4d6f8a0b22';
+
+  function setup(profile: unknown) {
+    const gateway = new EventsGateway(
+      {} as never,
+      {} as never,
+      {
+        technicianProfile: { findUnique: jest.fn().mockResolvedValue(profile) },
+      } as never,
+      {} as never,
+      {} as never,
+    );
+    const emit = jest.fn();
+    const to = jest.fn().mockReturnValue({ emit });
+    gateway.server = { to } as never;
+    return { gateway, to, emit };
+  }
+  function client() {
+    const rooms = new Set<string>(['socket-1', 'user:user-1']);
+    return {
+      rooms,
+      join: (room: string) => rooms.add(room),
+      leave: (room: string) => rooms.delete(room),
+    };
+  }
+  const profile = (changes: object = {}) => ({
+    availabilityStatus: 'ONLINE',
+    verificationStatus: 'APPROVED',
+    user: { status: 'ACTIVE' },
+    categories: [{ categoryId: category }],
+    ...changes,
+  });
+
+  it('follows one service at a time and stops on request', async () => {
+    const { gateway } = setup(null);
+    const socket = client();
+    await gateway.watchTechnicians(socket as never, {
+      serviceCategoryId: category,
+    });
+    await gateway.watchTechnicians(socket as never, {
+      serviceCategoryId: other,
+    });
+    expect([...socket.rooms]).toEqual([
+      'socket-1',
+      'user:user-1',
+      `technician-list:${other}`,
+    ]);
+    await gateway.unwatchTechnicians(socket as never);
+    expect([...socket.rooms]).toEqual(['socket-1', 'user:user-1']);
+  });
+
+  it('ignores anything that is not a service id', async () => {
+    const { gateway } = setup(null);
+    const socket = client();
+    for (const body of [undefined, {}, { serviceCategoryId: 'user:user-2' }]) {
+      await expect(
+        gateway.watchTechnicians(socket as never, body),
+      ).resolves.toEqual({ watching: false });
+    }
+    expect(socket.rooms.size).toBe(2);
+  });
+
+  it.each([
+    [profile(), true],
+    [profile({ availabilityStatus: 'OFFLINE' }), false],
+    [profile({ user: { status: 'SUSPENDED' } }), false],
+    [profile({ verificationStatus: 'REJECTED' }), false],
+  ])('announces the saved availability (%#)', async (saved, available) => {
+    const { gateway, to, emit } = setup(saved);
+    await gateway.technicianAvailabilityChanged('technician-1');
+    expect(to).toHaveBeenCalledWith([`technician-list:${category}`]);
+    expect(emit).toHaveBeenCalledWith('technicians:availability', {
+      technicianId: 'technician-1',
+      available,
+    });
+  });
+
+  it('says nothing for someone without services, and never throws', async () => {
+    const { gateway, emit } = setup(profile({ categories: [] }));
+    await gateway.technicianAvailabilityChanged('technician-1');
+    expect(emit).not.toHaveBeenCalled();
+    const broken = setup(profile());
+    broken.to.mockImplementation(() => {
+      throw new Error('down');
+    });
+    await expect(
+      broken.gateway.technicianAvailabilityChanged('technician-1'),
+    ).resolves.toBeUndefined();
   });
 });
